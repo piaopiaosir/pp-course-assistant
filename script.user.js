@@ -2,7 +2,7 @@
 // @name         |🥇PP网课小助手|飘飘|
 // @namespace    飘飘
 // @license      MIT
-// @version      4.7.2
+// @version      4.7.3
 // @author       PIAOPIAO
 // @description  (´-ω-`)《题库免费、AI 双校验，这合理吗？》｜超星学习通·知到智慧树·雨课堂｜Claude/ChatGPT/Gemini/DeepSeek等N款AI都支持哦｜视频自动播放倍速+章节任务+作业考试全题型自动答题｜手机平板可用｜
 // @icon         https://cdn.jsdmirror.com/gh/piaopiaosir/pp-course-assistant@main/newicon.png
@@ -12720,7 +12720,6 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
         const mobile = ppStuActiveExtractMobileQuestion(questionItem, questionTypeMapping, location.href);
         if (mobile) questions.push(mobile);
         else {
-          // TODO(实测)：不对类型、题干或选项未知的移动端题目猜测填涂。
           const candidates = Array.from(questionItem.querySelectorAll("[class]"), (node) => node.getAttribute("class")).slice(0, 8);
           logStore.addLog(`移动端题目结构未识别，已跳过；候选节点：${candidates.join("、") || "无"}`, "warning");
         }
@@ -13205,7 +13204,6 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
     const tick = () => {
       const href = location.href;
       if (!ppCxPlazaEnabled() || ppCxPlazaPageKind(href) !== "list" || ppCxLoginIssue(document)) return stop();
-      // TODO(实测)：列表为空或结构不匹配时报告节点，不猜新的可点击元素。
       const list = Array.from(document.querySelectorAll("#recommend-knowledge li.list, #knowledgeList li.list"), (el, index) => {
         const entry = el.querySelector(".book-name");
         const name = entry?.textContent?.trim() || "未知课程";
@@ -13299,7 +13297,6 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
       if (plazaPortal && (location.href !== currentUrl || !ppCxPlazaEnabled())) return;
       const firstChapter = document.querySelector('.course_section .chapterText');
       if (plazaPortal && !firstChapter) {
-        // TODO(实测)：目录布局未知时不自动点击候选链接。
         const nodes = Array.from(document.querySelectorAll('.course_section [class]'), (el) => el.className).slice(0, 8);
         logStore.addLog(`积分课目录未识别 .chapterText；候选节点：${nodes.join('、') || '无'}`, 'warning');
       }
@@ -14845,7 +14842,6 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
   };
 
   const ppZhsMasteryLoadState = () => {
-    // 记录跨刷新保留；进行中的流程只由发起标签页处理。
     try {
       return { records: _GM_getValue(PP_ZHS_MASTERY_KEY, {}), activeTask: JSON.parse(sessionStorage.getItem(PP_ZHS_MASTERY_KEY) || "null") };
     } catch (e) {
@@ -14881,7 +14877,6 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
       ppZhsMasteryWatcher = null;
     };
     const diagnose = (selector) => {
-      // TODO(实测)：站点改变布局时只输出标签与类名，不操作未识别节点。
       const names = Array.from(document.querySelectorAll("button, [role=progressbar], [knowledgeid]"), (node) => `${node.tagName}.${node.getAttribute("class") || ""}`).slice(0, 8);
       log.addLog(`掌握度未识别 ${selector}，请手动继续；候选节点：${names.join("、") || "无"}`, "warning");
       stop();
@@ -14895,7 +14890,6 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
       if (href !== trackedHref) { trackedHref = href; since = now; }
       const state = ppZhsMasteryPruneState(ppZhsMasteryLoadState(), now);
       if (address?.course !== initial.course) {
-        // 同源中间页仅等待确认结果，不在未知页面触发任何操作。
         if (!address && state.activeTask?.phase === "result" && location.origin === new URL(start).origin) return;
         return stop();
       }
@@ -16605,7 +16599,6 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
 
   const zhSpecialViews = {
     sourceLearning: { ...zhStagePractice, profiles: [zhStagePractice.profiles[0]] },
-    // TODO(实测)：主域页面只在确实出现现有章节结构时启用，不假定与新形态课程同构。
     learnPageMain: {
       ...zhStagePractice,
       profiles: [{ list: ".clearfix.video", current: ".clearfix.video.current_play, .clearfix.video.activeNode",
@@ -17541,7 +17534,6 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
       }));
       if (!items.length) {
         if (Date.now() - startedAt < 15000) return;
-        // TODO(实测)：只识别参考页面的 .file-item；候选列表仅供诊断。
         const candidates = zhPickAll("ul[class], ol[class], main [class]").slice(0, 8).map((node) => node.getAttribute("class"));
         log.addLog(`未识别翻转课列表；候选节点：${candidates.join("、") || "无"}`, "warning");
         return stop();
@@ -19388,7 +19380,6 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
         if (action === "skip-selftest") {
           logStore.addLog(enabled ? "当前模式不处理自测，已跳过" : "自测自动答题已关闭，即将跳过", "info");
         } else if (action === "missing-selftest") {
-          // TODO(实测)：没有可确认的自测题目文档时，不把旧作业 iframe 当作自测。
           const candidates = Array.from(document.querySelectorAll("iframe"), (frame) => {
             try {
               const url = new URL(frame.src);
