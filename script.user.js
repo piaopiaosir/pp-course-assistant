@@ -887,7 +887,8 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
     UNLIMITED_READ: "无限阅读",
     MASTERY_AUTO: "掌握度自动提升",
     PLAZA_AUTO: "积分课自动学习",
-    PLAZA_NEXT_PAGE: "自动翻页"
+    PLAZA_NEXT_PAGE: "自动翻页",
+    SELF_TEST: "自测答题"
   };
 
   const PP_HIKE_STUDY_ORIGIN = "https://hike-teaching-center.polymas.com";
@@ -2247,7 +2248,8 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
                 name: PP_KEY.YKT_CHAPTER,
                 params: [
                   { name: "自动评论", value: false, type: "boolean" },
-                  { name: PP_KEY.AUTO_NEXT, value: true, type: "boolean" }
+                  { name: PP_KEY.AUTO_NEXT, value: true, type: "boolean" },
+                  { name: PP_KEY.SELF_TEST, value: true, type: "boolean", title: "自测一般无需答题，不计入课程成绩，可按需开启" }
                 ]
               }
             ]
@@ -2849,7 +2851,7 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
 
   const ppRow = (label, control, opts) => {
     const o = opts || {};
-    return vue.h("div", { class: ["pp-row", o.off ? "is-off" : ""] }, [
+    return vue.h("div", { class: ["pp-row", o.off ? "is-off" : ""], title: o.title || undefined }, [
       vue.h("div", { class: "pp-row-label" }, [
         vue.h("span", null, label),
         o.unit ? vue.h("span", { class: "pp-unit" }, o.unit) : null,
@@ -3845,6 +3847,7 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
             "onUpdate:modelValue": (value) => applyBool(part, param, value)
           }), {
             off: disabled,
+            title: param.title,
             muted: param.locked ? "固定" : (disabled && param.dependsOn ? "需开启" + param.dependsOn.param : "")
           });
         }
@@ -19042,6 +19045,21 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
     }
   };
 
+  const ppYktAllowedTags = ({ wantVideo, wantAnswer, autoComment, yktMode, selfTestEnabled }) => {
+    const tags = wantVideo ? ["视频", "音频", "图文", "课件"] : [];
+    if (wantAnswer) tags.push("作业");
+    if (wantAnswer && selfTestEnabled && yktMode !== "review") tags.push("自测");
+    if (autoComment && yktMode !== "answer") tags.push("讨论");
+    return tags;
+  };
+  const ppYktResolveAnswerAction = (tag, { wantAnswer, selfTestEnabled, hasExerciseDoc, restudy }) => {
+    if (tag === "自测") {
+      if (!selfTestEnabled || !wantAnswer || restudy) return "skip-selftest";
+      return hasExerciseDoc ? "selftest" : "missing-selftest";
+    }
+    return wantAnswer && (tag === "作业" || (!tag && hasExerciseDoc)) ? "homework" : "";
+  };
+
   const useYktCourseLogic = async () => {
     const logStore = useLogStore();
     const autoPlay = readYktParam(PP_KEY.VIDEO, "自动播放", true);
@@ -19055,6 +19073,8 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
     const restudy = yktMode === "review";
     const wantVideo = yktMode !== "answer";
     const wantAnswer = yktMode !== "video";
+    const selfTestOn = () => readYktParam(PP_KEY.YKT_CHAPTER, PP_KEY.SELF_TEST, true) !== false;
+    const selfTestEnabled = selfTestOn();
     const autoComment = readYktParam(PP_KEY.YKT_CHAPTER, "自动评论", false);
     const autoSwitch = readYktParam(PP_KEY.YKT_CHAPTER, PP_KEY.AUTO_NEXT, true);
     let yktRateWarned = false;
@@ -19070,10 +19090,7 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
       if (expectedJobKey && activeKey() !== expectedJobKey) return false;
       return yktUiProgressDone(document);
     };
-    const studyTags = [];
-    if (wantVideo) studyTags.push("视频", "音频", "图文", "课件");
-    if (wantAnswer) studyTags.push("作业");
-    if (autoComment && yktMode !== "answer") studyTags.push("讨论");
+    const studyTags = ppYktAllowedTags({ wantVideo, wantAnswer, autoComment, yktMode, selfTestEnabled });
     const yktActiveTag = () => {
       const active = yktJobs().find((el) => el.classList.contains("is-active"));
       return active ? yktJobTag(active) : "";
@@ -19084,6 +19101,7 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
 
     ensureYktScreenGuard();
     logStore.addLog("检测到雨课堂学习页面", "primary");
+    logStore.addLog(`自测答题：${selfTestEnabled ? "开启" : "关闭"}`, "info");
     logStore.addLog("正在解析任务点，请稍等5-10秒（如果长时间没有反应，请刷新页面）", "warning");
     let ready = false;
     for (let i = 0; i < 40; i++) {
@@ -19130,6 +19148,7 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
 
     const visitedJobs = new Set();
     const deadlineLogged = new Set();
+    let previousExerciseDoc = null;
     const jobKey = (el) => `${yktJobTag(el)}|${yktJobTitle(el)}`;
     const pickNext = () => {
       const list = yktJobs();
@@ -19137,7 +19156,7 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
       const usable = (el) => {
         if (visitedJobs.has(jobKey(el))) return false;
         const tag = yktJobTag(el);
-        if (!studyTags.includes(tag)) return false;
+        if (!studyTags.includes(tag) || (tag === "自测" && !selfTestOn())) return false;
         if (restudy) return tag !== "作业";
         return !yktJobDone(el);
       };
@@ -19176,6 +19195,30 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
 
       const forum = skipActive ? null : document.querySelector(YKT_SEL.forum);
       if (skipActive) {
+      } else if (activeTag === "自测") {
+        const belongsToSelfTest = exerciseDoc && exerciseDoc !== previousExerciseDoc && exerciseDoc.querySelector(PP_YKT_WORK.item);
+        const enabled = selfTestOn();
+        const action = ppYktResolveAnswerAction(activeTag, { wantAnswer, selfTestEnabled: enabled, hasExerciseDoc: !!belongsToSelfTest, restudy });
+        if (action === "skip-selftest") {
+          logStore.addLog(enabled ? "当前模式不处理自测，已跳过" : "自测自动答题已关闭，即将跳过", "info");
+        } else if (action === "missing-selftest") {
+          // TODO(实测)：没有可确认的自测题目文档时，不把旧作业 iframe 当作自测。
+          const candidates = Array.from(document.querySelectorAll("iframe"), (frame) => {
+            try {
+              const url = new URL(frame.src);
+              return /^https?:$/.test(url.protocol) ? `${url.origin}${url.pathname}` : url.protocol;
+            } catch (e) { return "未加载"; }
+          }).slice(0, 8);
+          logStore.addLog(`未识别当前自测题目，已跳过；候选 iframe：${candidates.join("、") || "无"}`, "warning");
+        } else if (action === "selftest") {
+          if (ppYktChallengePresent(exerciseDoc) || ppYktChallengePresent(document)) {
+            logStore.addLog("检测到人机验证，已暂停自测，请手动处理", "warning");
+            return;
+          }
+          logStore.addLog(`开始自测：${yktJobTitle(activeJob)}`, "info");
+          await useYktHomeworkLogic(exerciseDoc, logStore, yktPrepareFont);
+          await delay(1.5);
+        }
       } else if (wantVideo && forum && autoComment && activeTag !== "作业") {
         logStore.addLog("发现任务点：讨论，开始自动评论", "primary");
         try {
@@ -19199,7 +19242,7 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
       } else if (activeTag === "图文") {
         logStore.addLog("发现任务点：图文，已自动打开", "success");
         await delay(1.2);
-      } else if (wantAnswer && (activeTag === "作业" || (!activeTag && exerciseDoc))) {
+      } else if (ppYktResolveAnswerAction(activeTag, { wantAnswer, hasExerciseDoc: !!exerciseDoc }) === "homework") {
         await useYktHomeworkLogic(exerciseDoc, logStore, (target) => yktPrepareFont(target));
         await delay(1.5);
       } else if (!wantVideo) {
@@ -19281,6 +19324,7 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
         logStore.addLog(`自动切换已关闭，请手动切换任务：${yktJobTitle(next)}`, "warning");
         break;
       }
+      previousExerciseDoc = yktExerciseDoc();
       next.scrollIntoView({ block: "center" });
       next.click();
       visitedJobs.add(jobKey(next));
