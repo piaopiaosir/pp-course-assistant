@@ -885,7 +885,9 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
     ONLY_ANSWER: "仅答题",
     AUTO_SUBMIT: "自动提交",
     UNLIMITED_READ: "无限阅读",
-    MASTERY_AUTO: "掌握度自动提升"
+    MASTERY_AUTO: "掌握度自动提升",
+    PLAZA_AUTO: "积分课自动学习",
+    PLAZA_NEXT_PAGE: "自动翻页"
   };
 
   const PP_HIKE_STUDY_ORIGIN = "https://hike-teaching-center.polymas.com";
@@ -2087,11 +2089,9 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
               {
                 name: PP_KEY.CHAPTER,
                 params: [
-                  {
-                    name: PP_KEY.AUTO_NEXT,
-                    value: true,
-                    type: "boolean"
-                  }
+                  { name: PP_KEY.AUTO_NEXT, value: true, type: "boolean" },
+                  { name: PP_KEY.PLAZA_AUTO, value: false, type: "boolean" },
+                  { name: PP_KEY.PLAZA_NEXT_PAGE, value: true, type: "boolean", dependsOn: { param: PP_KEY.PLAZA_AUTO, value: true } }
                 ]
               },
               {
@@ -13069,10 +13069,152 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
 
   const useCxExamPreviewLogic = answerExamPreview;
 
+  const PP_CX_PLAZA_CURSOR_KEY = "pp_cx_plaza_cursor";
+  const ppCxPlazaPageKind = (raw) => {
+    try {
+      const path = new URL(raw).pathname.toLowerCase().replace(/\/$/, "");
+      if (path.endsWith("/plaza/knowledge-all")) return "list";
+      if (path.endsWith("/plaza")) return "plaza";
+      if (path === "/mooc-ans/zt/portal") return "portal";
+      if (/\/(?:zt)?nodedetailcontroller\/visitnodedetail$/.test(path)) return "detail";
+      return "";
+    } catch (e) { return ""; }
+  };
+  const ppCxPlazaCourseId = (raw) => {
+    try {
+      const { searchParams } = new URL(raw);
+      const value = searchParams.get("courseId") || searchParams.get("courseid") || "";
+      return /^\d+$/.test(value) ? value : "";
+    } catch (e) { return ""; }
+  };
+  const ppCxPlazaPickCourse = (courses, cursor, now) => {
+    const pending = courses.filter((course) => course.finished === false);
+    const target = pending[0] || null;
+    const age = now - cursor?.lastOpenedAt;
+    const blockedRetry = !!target && cursor?.lastOpenedKey === target.key && age >= 0 && age < 60000;
+    return { target, position: target ? courses.indexOf(target) + 1 : 0, total: courses.length, pendingCount: pending.length, blockedRetry };
+  };
+  const ppCxPlazaNextStep = (pick, { hasNextPage, autoNextPage }) => {
+    if (pick.target) return pick.blockedRetry ? "blocked-wait" : "open";
+    if (!pick.total || pick.pendingCount) return "paused";
+    return hasNextPage ? (autoNextPage ? "next-page" : "paused") : "done";
+  };
+  const ppCxPlazaReturnUrl = (cursor, href, now) => {
+    try {
+      const from = new URL(cursor.returnListUrl);
+      const current = new URL(href);
+      const age = now - cursor.lastOpenedAt;
+      const course = ppCxPlazaCourseId(href);
+      return /^https?:$/.test(from.protocol) && !from.username && !from.password && from.origin === current.origin &&
+        ppCxPlazaPageKind(from.href) === "list" && ppCxPlazaPageKind(href) === "detail" &&
+        course && cursor.courseId === course && age >= 0 && age < 2 * 3600e3 ? from.href : "";
+    } catch (e) { return ""; }
+  };
+
+  const ppCxPlazaCursor = () => {
+    try { return JSON.parse(sessionStorage.getItem(PP_CX_PLAZA_CURSOR_KEY) || "null"); }
+    catch (e) { return null; }
+  };
+  const ppCxPlazaSetCursor = (cursor) => {
+    if (cursor) sessionStorage.setItem(PP_CX_PLAZA_CURSOR_KEY, JSON.stringify(cursor));
+    else sessionStorage.removeItem(PP_CX_PLAZA_CURSOR_KEY);
+  };
+  const ppCxPlazaEnabled = () => readCxParamValue(PP_KEY.CHAPTER, PP_KEY.PLAZA_AUTO, false) === true;
+  let ppCxPlazaListStop = null;
+  const ppCxPlazaListRun = () => {
+    ppCxPlazaListStop?.();
+    const log = useLogStore();
+    const autoPage = () => readCxParamValue(PP_KEY.CHAPTER, PP_KEY.PLAZA_NEXT_PAGE, true) !== false;
+    log.addLog(`积分课自动学习：开启；自动翻页：${autoPage() ? "开启" : "关闭"}`, "info");
+    ppSetLessonRuntimeActive(false);
+    let timer;
+    let waiting = null;
+    const start = Date.now();
+    const stop = () => {
+      clearInterval(timer);
+      window.removeEventListener("pagehide", stop);
+      ppCxPlazaListStop = null;
+    };
+    const tick = () => {
+      const href = location.href;
+      if (!ppCxPlazaEnabled() || ppCxPlazaPageKind(href) !== "list" || ppCxLoginIssue(document)) return stop();
+      // TODO(实测)：列表为空或结构不匹配时报告节点，不猜新的可点击元素。
+      const list = Array.from(document.querySelectorAll("#recommend-knowledge li.list, #knowledgeList li.list"), (el, index) => {
+        const entry = el.querySelector(".book-name");
+        const name = entry?.textContent?.trim() || "未知课程";
+        const link = entry?.closest("a[href]");
+        const courseId = link ? ppCxPlazaCourseId(link.href) : "";
+        return { key: courseId || `${index}:${name}`, name, courseId, entry, finished: !!el.querySelector(".finished") };
+      });
+      const now = Date.now();
+      const signature = JSON.stringify([href, ...list.map(({ key, finished }) => [key, finished])]);
+      if (waiting?.kind === "course") {
+        if (now < waiting.deadline) return;
+        if (document.hasFocus()) {
+          const message = "未确认打开积分课。若浏览器拦截了新标签页，请允许弹窗或手动点击课程。";
+          log.addLog(message, "warning");
+          ppCxDeskNotify("积分课", message);
+        } else {
+          log.addLog("课程可能在新标签页打开，完成后请返回积分课列表并刷新", "info");
+        }
+        return stop();
+      }
+      if (waiting && (!list.length || signature === waiting.signature)) {
+        if (now < waiting.deadline) return;
+        log.addLog("未确认积分课已翻页，请手动检查列表", "warning");
+        return stop();
+      }
+      waiting = null;
+      if (!list.length) {
+        if (now - start < 15000) return;
+        const candidates = Array.from(document.querySelectorAll("ul[id], ol[id]"), (el) => el.id).slice(0, 8);
+        log.addLog(`未识别积分课列表，请手动检查；候选列表：${candidates.join("、") || "无"}`, "warning");
+        return stop();
+      }
+      const next = Array.from(document.querySelectorAll(".arrow")).find((el) =>
+        (el.innerText || el.textContent || "").trim() === "下一页" && el.getClientRects().length &&
+        !el.matches(":disabled, [aria-disabled=true], .disabled"));
+      const cursor = ppCxPlazaCursor();
+      const pick = ppCxPlazaPickCourse(list, cursor?.returnListUrl === href ? cursor : null, now);
+      const step = ppCxPlazaNextStep(pick, { hasNextPage: !!next, autoNextPage: autoPage() });
+      if (step === "open") {
+        if (!pick.target.entry?.getClientRects().length) {
+          log.addLog(`未识别积分课可见入口 .book-name：${pick.target.name}，请手动打开`, "warning");
+          return stop();
+        }
+        ppCxPlazaSetCursor({ returnListUrl: href, lastOpenedKey: pick.target.key, courseId: pick.target.courseId, lastOpenedAt: now });
+        waiting = { kind: "course", deadline: now + 4000 };
+        log.addLog(`积分课：打开第 ${pick.position}/${pick.total} 门「${pick.target.name}」`, "info");
+        pick.target.entry.click();
+      } else if (step === "next-page") {
+        waiting = { kind: "page", signature, deadline: now + 10000 };
+        log.addLog("当前页积分课已完成，正在翻页", "info");
+        next.click();
+      } else {
+        if (step === "done") ppCxPlazaSetCursor(null);
+        const text = step === "done" ? "积分课列表已全部完成，可切换到「必学」分类并刷新继续" :
+          step === "blocked-wait" ? "上一门积分课尚未确认完成，请手动检查后再继续" : "当前页积分课已完成，自动翻页已关闭";
+        log.addLog(text, step === "done" ? "success" : "info");
+        stop();
+      }
+    };
+    ppCxPlazaListStop = stop;
+    window.addEventListener("pagehide", stop, { once: true });
+    timer = setInterval(() => {
+      try { tick(); } catch (error) { stop(); log.addLog(`积分课已暂停：${error.message}`, "warning"); }
+    }, 500);
+  };
+  const useCxPlazaListLogic = () => useCxPlazaTipLogic();
+  const useCxPlazaPortalLogic = () => {
+    if (ppCxPlazaEnabled()) return useCxAutoReadLogic();
+    ppSetLessonRuntimeActive(false);
+  };
+
   const useCxPlazaTipLogic = () => {
     ppSetLessonRuntimeActive(false);
     const logStore = useLogStore();
     logStore.addLog("检测到学习通积分课页面", "warning");
+    if (ppCxPlazaEnabled() && ppCxPlazaPageKind(location.href) === "list") return ppCxPlazaListRun();
     logStore.addLog("积分课请进入课程后，开启复习模式，并关闭自动切换", "warning");
     logStore.addLog("课程完成后请手动切换章节，自动跳转可能出现乱跳", "warning");
   };
@@ -13081,11 +13223,19 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
     const logStore = useLogStore();
     const configStore = useConfigStore();
     const currentUrl = window.location.href;
+    const plazaPortal = ppCxPlazaPageKind(currentUrl) === "portal";
+    const plazaReturn = ppCxPlazaEnabled() ? ppCxPlazaReturnUrl(ppCxPlazaCursor(), currentUrl, Date.now()) : "";
 
-    if (!currentUrl.includes('/ztnodedetailcontroller/visitnodedetail')) {
+    if (!currentUrl.includes('/ztnodedetailcontroller/visitnodedetail') && !plazaReturn) {
       logStore.addLog(`检测到学习通课程目录页面`, "primary");
       await delay(2);
+      if (plazaPortal && (location.href !== currentUrl || !ppCxPlazaEnabled())) return;
       const firstChapter = document.querySelector('.course_section .chapterText');
+      if (plazaPortal && !firstChapter) {
+        // TODO(实测)：目录布局未知时不自动点击候选链接。
+        const nodes = Array.from(document.querySelectorAll('.course_section [class]'), (el) => el.className).slice(0, 8);
+        logStore.addLog(`积分课目录未识别 .chapterText；候选节点：${nodes.join('、') || '无'}`, 'warning');
+      }
       if (firstChapter) {
         firstChapter.click();
       } else {
@@ -13117,6 +13267,7 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
     });
 
     await delay(1);
+    if (plazaReturn && (location.href !== currentUrl || !ppCxPlazaEnabled())) return;
     const nextChapter = document.querySelector('.nodeItem.r i');
     if (nextChapter) {
       logStore.addLog(`当前章节阅读完成，正在进入下一章`, "success");
@@ -13124,6 +13275,11 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
       nextChapter.click();
     } else {
 
+      if (plazaReturn && location.href === currentUrl && ppCxPlazaEnabled() && !ppCxLoginIssue(document)) {
+        logStore.addLog("积分课阅读结束，正在返回列表核对完成状态", "info");
+        location.assign(plazaReturn);
+        return;
+      }
       const restartAfterFinish = readCxParamValue(PP_KEY.CHAPTER, PP_KEY.UNLIMITED_READ, false);
       if (restartAfterFinish) {
         logStore.addLog(`已是最后一章，即将从头重新阅读`, "primary");
@@ -21700,8 +21856,11 @@ function createPPZhsQueue(options = {}) {
     { keyword: "/mycourse/studentstudy", logic: useCxChapterLogic },
     { keyword: "/knowledge/start", logic: useCxChapterLogic },
     { keyword: "/ztnodedetailcontroller/visitnodedetail", logic: useCxAutoReadLogic },
+    { keyword: "/nodedetailcontroller/visitnodedetail", match: (url) => ppCxPlazaEnabled() && !!ppCxPlazaReturnUrl(ppCxPlazaCursor(), url, Date.now()), logic: useCxAutoReadLogic },
     { keyword: "/course/", logic: useCxAutoReadLogic },
     { keyword: "/plaza", logic: useCxPlazaTipLogic },
+    { keyword: "/plaza/knowledge-all", logic: useCxPlazaListLogic },
+    { keyword: "/mooc-ans/zt/portal", match: (url) => ppCxPlazaPageKind(url) === "portal", logic: useCxPlazaPortalLogic },
     { keyword: "mycourse/stu?courseid", logic: useCxPracticeHostLogic },
     { keyword: "/page/active/stuActiveList", logic: useCxPracticeHostLogic },
     { keyword: "answerQuestion2", logic: useStuActiveLogic }
