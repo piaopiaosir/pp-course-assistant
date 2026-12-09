@@ -884,7 +884,8 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
     ONLY_VIDEO: "仅视频",
     ONLY_ANSWER: "仅答题",
     AUTO_SUBMIT: "自动提交",
-    UNLIMITED_READ: "无限阅读"
+    UNLIMITED_READ: "无限阅读",
+    MASTERY_AUTO: "掌握度自动提升"
   };
 
   const PP_HIKE_STUDY_ORIGIN = "https://hike-teaching-center.polymas.com";
@@ -2186,7 +2187,8 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
                 name: PP_KEY.ZHS_CHAPTER,
                 params: [
                   { name: "忽略习惯弹窗", value: false, type: "boolean" },
-                  { name: PP_KEY.AUTO_NEXT, value: true, type: "boolean" }
+                  { name: PP_KEY.AUTO_NEXT, value: true, type: "boolean" },
+                  { name: PP_KEY.MASTERY_AUTO, value: true, type: "boolean" }
                 ]
               }
             ]
@@ -14537,6 +14539,218 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
     }
   ];
 
+  const PP_ZHS_MASTERY_KEY = "pp_zhs_mastery_v1";
+  const PP_ZHS_MASTERY_LIMITS = Object.freeze({ threshold: 80, maxAttempts: 3, recordTtlMs: 12 * 3600e3, taskTimeoutMs: 30 * 60e3 });
+
+  const ppZhsMasteryParsePercent = (raw) => {
+    const text = typeof raw === "string" || typeof raw === "number" ? String(raw).trim() : "";
+    if (!/^\d+(?:\.\d+)?\s*%?$/.test(text)) return null;
+    const value = Number(text.replace(/%$/, "").trim());
+    return value <= 100 ? value : null;
+  };
+
+  const ppZhsMasteryAddress = (raw) => {
+    try {
+      const url = new URL(raw);
+      if (!/^https?:$/.test(url.protocol) || url.username || url.password) return null;
+      if (url.hostname === "studywisdomh5.zhihuishu.com" && /^\/study\/mastery\/?$/.test(url.pathname)) {
+        return { role: "mastery", course: "", point: "" };
+      }
+      if (!["smartcoursestudent.zhihuishu.com", "ai-smart-course-student-pro.zhihuishu.com"].includes(url.hostname)) return null;
+      const [, path, course = "", point = ""] = url.pathname.split("/");
+      const role = path === "learnPage" ? "learn" : path === "masteryHistory" ? "history" : path === "point" ? "result" : "";
+      return role ? { role, course: /^[\w-]+$/.test(course) ? `${url.origin}/${course}` : "", point } : null;
+    } catch (e) {
+      return null;
+    }
+  };
+  const ppZhsMasteryCourseKey = (url) => ppZhsMasteryAddress(url)?.course || "";
+  const ppZhsMasteryPageRole = (url) => ppZhsMasteryAddress(url)?.role || "";
+  const ppZhsMasteryRecordKey = (course, id) => `${course}:${id}`;
+
+  const ppZhsMasteryPruneState = (state, now, limits = PP_ZHS_MASTERY_LIMITS) => {
+    const records = Object.fromEntries(Object.entries(state?.records || {}).filter(([, row]) => {
+      const age = now - row?.updatedAt;
+      return Number.isInteger(row?.attempts) && row.attempts > 0 && age >= 0 && age < limits.recordTtlMs;
+    }));
+    const task = state?.activeTask;
+    const age = now - task?.startedAt;
+    return { records, activeTask: task?.course && task?.id && age >= 0 && age < limits.taskTimeoutMs ? task : null };
+  };
+
+  const ppZhsMasteryPickTarget = (items, state, course, now, limits = PP_ZHS_MASTERY_LIMITS) => {
+    const { records } = ppZhsMasteryPruneState(state, now, limits);
+    const capped = [];
+    const eligible = [];
+    for (const item of items) {
+      const mastery = ppZhsMasteryParsePercent(item.mastery);
+      if (!course || !item.id || mastery === null || mastery >= limits.threshold) continue;
+      const row = records[ppZhsMasteryRecordKey(course, item.id)];
+      if (row?.lastPercent >= limits.threshold) continue;
+      (row?.attempts >= limits.maxAttempts ? capped : eligible).push(item);
+    }
+    return { next: eligible[0] || null, capped, eligibleCount: eligible.length };
+  };
+
+  const ppZhsMasteryBeginTask = (state, item, returnUrl, course, now, limits = PP_ZHS_MASTERY_LIMITS) => {
+    const clean = ppZhsMasteryPruneState(state, now, limits);
+    if (clean.activeTask || ppZhsMasteryCourseKey(returnUrl) !== course || ppZhsMasteryPageRole(returnUrl) !== "learn") return clean;
+    if (!ppZhsMasteryPickTarget([item], clean, course, now, limits).next) return clean;
+    const key = ppZhsMasteryRecordKey(course, item.id);
+    clean.records[key] = { attempts: (clean.records[key]?.attempts || 0) + 1, updatedAt: now };
+    clean.activeTask = { id: item.id, title: item.title, returnUrl, course, startedAt: now, phase: "history" };
+    return clean;
+  };
+
+  const ppZhsMasteryMatchesActive = (state, url, now, limits = PP_ZHS_MASTERY_LIMITS) => {
+    const { activeTask } = ppZhsMasteryPruneState(state, now, limits);
+    const address = ppZhsMasteryAddress(url);
+    return !!(activeTask && address?.course === activeTask.course && address.point === activeTask.id && address.role === activeTask.phase);
+  };
+
+  const ppZhsMasteryCompleteTask = (state, url, resultPercent, now, limits = PP_ZHS_MASTERY_LIMITS) => {
+    const clean = ppZhsMasteryPruneState(state, now, limits);
+    const task = clean.activeTask;
+    const percent = ppZhsMasteryParsePercent(resultPercent);
+    if (percent === null || task?.phase !== "result" || !ppZhsMasteryMatchesActive(clean, url, now, limits)) {
+      return { matched: false, state: clean };
+    }
+    const key = ppZhsMasteryRecordKey(task.course, task.id);
+    clean.records[key] = { attempts: clean.records[key]?.attempts || 1, updatedAt: now, lastPercent: percent };
+    clean.activeTask = null;
+    return { matched: true, state: clean, returnUrl: task.returnUrl, title: task.title };
+  };
+
+  const ppZhsMasteryLoadState = () => {
+    // 记录跨刷新保留；进行中的流程只由发起标签页处理。
+    try {
+      return { records: _GM_getValue(PP_ZHS_MASTERY_KEY, {}), activeTask: JSON.parse(sessionStorage.getItem(PP_ZHS_MASTERY_KEY) || "null") };
+    } catch (e) {
+      return { records: {}, activeTask: null };
+    }
+  };
+  const ppZhsMasterySaveState = (state) => {
+    _GM_setValue(PP_ZHS_MASTERY_KEY, state.records);
+    if (state.activeTask) sessionStorage.setItem(PP_ZHS_MASTERY_KEY, JSON.stringify(state.activeTask));
+    else sessionStorage.removeItem(PP_ZHS_MASTERY_KEY);
+  };
+
+  let ppZhsMasteryWatcher = null;
+  const ppZhsMasteryAutoRun = () => {
+    if (ppZhsMasteryWatcher) return;
+    const log = useLogStore();
+    const isEnabled = () => {
+      const tune = zhStudyTuning();
+      return tune.masteryAuto && tune.answerOn && !tune.restudy;
+    };
+    log.addLog(`掌握度自动提升：${isEnabled() ? "开启" : "关闭"}`, "info");
+    if (!isEnabled()) return;
+    const start = location.href;
+    const initial = ppZhsMasteryAddress(start);
+    let selected = null;
+    let trackedHref = start;
+    let since = Date.now();
+    const capped = new Set();
+    let timer;
+    const stop = () => {
+      clearInterval(timer);
+      window.removeEventListener("pagehide", stop);
+      ppZhsMasteryWatcher = null;
+    };
+    const diagnose = (selector) => {
+      // TODO(实测)：站点改变布局时只输出标签与类名，不操作未识别节点。
+      const names = Array.from(document.querySelectorAll("button, [role=progressbar], [knowledgeid]"), (node) => `${node.tagName}.${node.getAttribute("class") || ""}`).slice(0, 8);
+      log.addLog(`掌握度未识别 ${selector}，请手动继续；候选节点：${names.join("、") || "无"}`, "warning");
+      stop();
+    };
+    const button = (selector, root = document) => Array.from(root.querySelectorAll(selector)).find((el) => zhVisible(el) && !el.matches(":disabled, [aria-disabled=true]"));
+    const tick = () => {
+      const href = location.href;
+      const address = ppZhsMasteryAddress(href);
+      if (!isEnabled() || !initial?.course) return stop();
+      const now = Date.now();
+      if (href !== trackedHref) { trackedHref = href; since = now; }
+      const state = ppZhsMasteryPruneState(ppZhsMasteryLoadState(), now);
+      if (address?.course !== initial.course) {
+        // 同源中间页仅等待确认结果，不在未知页面触发任何操作。
+        if (!address && state.activeTask?.phase === "result" && location.origin === new URL(start).origin) return;
+        return stop();
+      }
+      if (address.role === "history" || address.role === "result") {
+        if (address.role === "history" && state.activeTask?.phase === "result" &&
+            address.point === state.activeTask.id) {
+          if (now - since >= 15000) diagnose("掌握度练习页");
+          return;
+        }
+        if (!ppZhsMasteryMatchesActive(state, href, now)) return stop();
+        if (address.role === "history") {
+          const improve = button(".improve-btn");
+          if (!improve) { if (now - since >= 15000) diagnose(".improve-btn"); return; }
+          ppZhsMasterySaveState({ ...state, activeTask: { ...state.activeTask, phase: "result" } });
+          since = now;
+          log.addLog(`正在打开「${state.activeTask.title}」的掌握度练习`, "info");
+          improve.click();
+          return;
+        }
+        const value = document.querySelector(".charts-label-rate")?.textContent;
+        const result = ppZhsMasteryCompleteTask(state, href, value, now);
+        if (!result.matched) { if (now - since >= 15000) diagnose(".charts-label-rate"); return; }
+        ppZhsMasterySaveState(result.state);
+        log.addLog(`知识点「${result.title}」本次掌握度：${ppZhsMasteryParsePercent(value)}%`, "success");
+        stop();
+        if (ppZhsMasteryCourseKey(result.returnUrl) === address.course && ppZhsMasteryPageRole(result.returnUrl) === "learn") location.assign(result.returnUrl);
+        return;
+      }
+      if (state.activeTask) { if (now - since >= 15000) diagnose("掌握度历史页"); return; }
+      if (Array.from(document.querySelectorAll("video, audio")).some((media) => !media.paused && !media.ended)) { since = now; return; }
+      const cards = Array.from(document.querySelectorAll(".item-content[knowledgeid]"), (element) => ({
+        element,
+        id: element.getAttribute("knowledgeid"),
+        title: element.querySelector(".item-title")?.textContent?.trim() || "未知知识点",
+        mastery: element.querySelector(".item-top-right .el-progress")?.getAttribute("aria-valuenow")
+      }));
+      if (!cards.some((item) => ppZhsMasteryParsePercent(item.mastery) !== null)) {
+        if (now - since >= 15000) diagnose(".item-content .el-progress");
+        return;
+      }
+      const pick = ppZhsMasteryPickTarget(cards, state, address.course, now);
+      for (const item of pick.capped) {
+        if (capped.has(item.id)) continue;
+        capped.add(item.id);
+        log.addLog(`知识点「${item.title}」已尝试 3 次，跳过重复提升`, "info");
+      }
+      if (!pick.next) { stop(); return; }
+      const item = pick.next;
+      const action = button(".simplified-mastery__action", item.element) || (address.point === item.id ? button(".simplified-mastery__action") : null);
+      if (!action) {
+        if (selected?.id !== item.id) {
+          selected = { id: item.id, at: now };
+          item.element.click();
+        } else if (now - selected.at >= 15000) diagnose(".simplified-mastery__action");
+        return;
+      }
+      const next = ppZhsMasteryBeginTask(state, item, start, address.course, now);
+      if (!next.activeTask) return;
+      ppZhsMasterySaveState(next);
+      since = now;
+      log.addLog(`知识点「${item.title}」掌握度低于 80%，打开提升练习`, "info");
+      action.click();
+    };
+    ppZhsMasteryWatcher = stop;
+    window.addEventListener("pagehide", stop, { once: true });
+    timer = setInterval(() => {
+      try { tick(); } catch (error) {
+        stop();
+        log.addLog(`掌握度自动提升已停止：${error.message}`, "warning");
+      }
+    }, 1500);
+  };
+
+  const useZhsMasteryLogic = () => {
+    ppSetLessonRuntimeActive(false);
+    ppZhsMasteryAutoRun();
+  };
+
   const useZhsPaperAnswerLogic = async () => {
     const runUrl = window.location.href;
     const isActive = () => window.location.href === runUrl && !ppIsZhsReadOnlyPage(runUrl);
@@ -15000,6 +15214,7 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
       autoNext: readParam(PP_KEY.ZHS_CHAPTER, PP_KEY.AUTO_NEXT, true) !== false || ppZhsQueueAllowsAdvance(),
       quizAuto: readParam(ZH_STUDY_PART, "弹题作答", true) !== false,
       ignoreHabit: readParam(PP_KEY.ZHS_CHAPTER, "忽略习惯弹窗", false) === true,
+      masteryAuto: readParam(PP_KEY.ZHS_CHAPTER, PP_KEY.MASTERY_AUTO, true) !== false,
       captchaNotify: true
     };
   };
@@ -16969,6 +17184,7 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
       log.addLog("当前智慧树页面暂不支持自动学习", "warning");
       return;
     }
+    if (ppZhsMasteryPageRole(location.href) === "learn") ppZhsMasteryAutoRun();
     const hint = zhEntryHint();
     if (hint) {
       ppSetLessonRuntimeActive(false);
@@ -21513,6 +21729,10 @@ function createPPZhsQueue(options = {}) {
     { keyword: "fusioncourseh5.zhihuishu.com/exam", logic: useZhsPaperAnswerLogic },
     { keyword: "studywisdomh5.zhihuishu.com/exam", logic: useZhsPaperAnswerLogic },
     { keyword: "studywisdomh5.zhihuishu.com/study/mastery", logic: useZhsMasteryTipLogic },
+    { keyword: "smartcoursestudent.zhihuishu.com/masteryHistory/", logic: useZhsMasteryLogic },
+    { keyword: "smartcoursestudent.zhihuishu.com/point/", logic: useZhsMasteryLogic },
+    { keyword: "ai-smart-course-student-pro.zhihuishu.com/masteryHistory/", logic: useZhsMasteryLogic },
+    { keyword: "ai-smart-course-student-pro.zhihuishu.com/point/", logic: useZhsMasteryLogic },
     { keyword: "wisdom-mooc.zhihuishu.com/exam", logic: useZhsPaperAnswerLogic },
     { keyword: "zhihuishu.com/atHomeworkExam/stu/homeworkQ/exerciseList", logic: useZhsPaperAnswerLogic },
     { keyword: "zhihuishu.com/atHomeworkExam/stu/examQ/examexercise", logic: useZhsPaperAnswerLogic }
@@ -21590,7 +21810,8 @@ function createPPZhsQueue(options = {}) {
           useZhsSharedExamRouter();
           return;
         }
-        if (ppIsZhsMasteryReadOnlyPage(url22)) {
+        if (ppIsZhsMasteryReadOnlyPage(url22) && !(zhStudyTuning().masteryAuto &&
+            ppZhsMasteryMatchesActive(ppZhsMasteryLoadState(), url22, Date.now()))) {
           isShow.value = true;
           ppSetLessonRuntimeActive(false);
           logStore.addLog("掌握度历史或结果页，已跳过自动答题", "info");
