@@ -889,7 +889,8 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
     PLAZA_AUTO: "积分课自动学习",
     PLAZA_NEXT_PAGE: "自动翻页",
     SELF_TEST: "自测答题",
-    ZHS_SPECIAL_STUDY: "特殊学习页适配"
+    ZHS_SPECIAL_STUDY: "特殊学习页适配",
+    CX_MOBILE_PRACTICE: "移动端随堂练习适配"
   };
 
   const PP_HIKE_STUDY_ORIGIN = "https://hike-teaching-center.polymas.com";
@@ -2093,7 +2094,8 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
                 params: [
                   { name: PP_KEY.AUTO_NEXT, value: true, type: "boolean" },
                   { name: PP_KEY.PLAZA_AUTO, value: false, type: "boolean" },
-                  { name: PP_KEY.PLAZA_NEXT_PAGE, value: true, type: "boolean", dependsOn: { param: PP_KEY.PLAZA_AUTO, value: true } }
+                  { name: PP_KEY.PLAZA_NEXT_PAGE, value: true, type: "boolean", dependsOn: { param: PP_KEY.PLAZA_AUTO, value: true } },
+                  { name: PP_KEY.CX_MOBILE_PRACTICE, value: true, type: "boolean" }
                 ]
               },
               {
@@ -12625,6 +12627,46 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
     return Boolean(icon && /已完成/.test(icon.getAttribute('aria-label') || ''));
   };
 
+  const ppStuActiveDetectLayout = (root) => {
+    const items = root.matches?.(".question-item") ? [root] : Array.from(root.querySelectorAll(".question-item"));
+    return items.some((item) => !item.querySelector(".option-list li, .option-fill-list, .short-answer-textarea") &&
+      item.querySelector(".question-name .html-content-box") && item.querySelector(".option-result")) ? "mobile" : "desktop";
+  };
+
+  const ppStuActiveMobileText = (node) => String(node?.innerText || node?.textContent || "").trim();
+  const ppStuActiveMobileInputs = (root) => Array.from(root.querySelectorAll('.option-result textarea, .option-result input[type="text"], .option-result input:not([type])'));
+  const ppStuActiveExtractMobileQuestion = (item, types, refer) => {
+    const raw = ppStuActiveMobileText(item.querySelector(".question-name .html-content-box") || item.querySelector(".question-name"));
+    const title = raw.replace(/^\d+\s*[.、]\s*/, "").trim();
+    const label = ppStuActiveMobileText(item.querySelector(".grey-text"));
+    const optionsList = Array.from(item.querySelectorAll(".option-result"), (el) => ({ text: ppStuActiveMobileText(el), el }))
+      .filter((option) => option.text);
+    let kind = Object.keys(types).find((name) => label.includes(name));
+    if (!kind) {
+      if (item.classList.contains("multiple-choice")) kind = "多选题";
+      else if (item.classList.contains("single-choice")) kind = "单选题";
+      else if (optionsList.length === 2 && optionsList.some((o) => /^(正确|对|true|√)$/i.test(o.text)) &&
+          optionsList.some((o) => /^(错误|错|false|×)$/i.test(o.text))) kind = "判断题";
+      else if (ppStuActiveMobileInputs(item).length) kind = "填空题";
+    }
+    const type = types[kind];
+    if (!title || !type || (["0", "1", "3"].includes(type) && !optionsList.length)) return null;
+    return { element: item, type, title, optionsText: optionsList.map((o) => o.text),
+      options: Object.fromEntries(optionsList.map((o) => [o.text, o.el])), optionsList,
+      answer: [], workType: "stuActive", refer, isMobile: true };
+  };
+
+  const ppStuActiveIsAnswered = (question) => {
+    if (question.isMobile) {
+      if (["2", "4", "5", "6", "7", "9", "10"].includes(question.type)) {
+        const inputs = ppStuActiveMobileInputs(question.element);
+        return inputs.length > 0 && inputs.every((input) => !!String(input.value || "").trim());
+      }
+      return !!question.element.querySelector(".option-result.active, .option-result input:checked");
+    }
+    return Array.from(question.element.querySelectorAll(".option-list li")).some((li) => li.classList.contains("active"));
+  };
+
   const useStuActiveLogic = async () => {
 
     try {
@@ -12669,7 +12711,21 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
     };
 
     const questions = [];
+    const mobileEnabled = () => readCxParamValue(PP_KEY.CHAPTER, PP_KEY.CX_MOBILE_PRACTICE, true) !== false;
+    const mobileLayout = ppStuActiveDetectLayout(document) === "mobile";
+    if (mobileLayout) logStore.addLog(`检测到移动端随堂练习；适配：${mobileEnabled() ? "开启" : "关闭"}`, "info");
     questionItems.forEach((questionItem) => {
+      if (mobileLayout && ppStuActiveDetectLayout(questionItem) === "mobile") {
+        if (!mobileEnabled()) return;
+        const mobile = ppStuActiveExtractMobileQuestion(questionItem, questionTypeMapping, location.href);
+        if (mobile) questions.push(mobile);
+        else {
+          // TODO(实测)：不对类型、题干或选项未知的移动端题目猜测填涂。
+          const candidates = Array.from(questionItem.querySelectorAll("[class]"), (node) => node.getAttribute("class")).slice(0, 8);
+          logStore.addLog(`移动端题目结构未识别，已跳过；候选节点：${candidates.join("、") || "无"}`, "warning");
+        }
+        return;
+      }
       const questionNameEl = questionItem.querySelector(".question-name");
       const questionText = questionNameEl ? questionNameEl.innerText.trim() : "";
 
@@ -12720,6 +12776,7 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
       });
     });
 
+    if (mobileLayout && !questions.length) return;
     ppLogAnswerBegin((msg, type) => logStore.addLog(msg, type), { platform: "cx", scene: "随堂练习", total: questions.length });
 
     const answerTotal = questions.length;
@@ -12752,7 +12809,7 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
         detail: `第 ${index + 1} / ${answerTotal} 题`
       });
 
-      const isAnswered = Array.from(question.element.querySelectorAll(".option-list li")).some(li => li.classList.contains("active"));
+      const isAnswered = ppStuActiveIsAnswered(question);
       ppLogAnswerQuestion((msg, type) => logStore.addLog(msg, type), index + 1, question.title);
       if (skipAnswered && isAnswered) {
         ppLogAnswerSkipped((msg, type) => logStore.addLog(msg, type), index + 1);
@@ -12762,7 +12819,10 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
         continue;
       }
 
+      const mobileStillActive = () => !question.isMobile || (mobileEnabled() && location.href === question.refer && question.element.isConnected);
+      if (!mobileStillActive()) { aborted = true; break; }
       const answerData = await queryAnswer(question);
+      if (!mobileStillActive()) { aborted = true; break; }
 
       if (answerData.code === 499) {
         aborted = true;
@@ -12802,6 +12862,7 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
             }
           }
           for (const el of targetEls) {
+            if (!mobileStillActive()) break;
             clickOption(el);
             await randomDelay(0.1, 0.15);
           }
@@ -12814,11 +12875,12 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
             : [];
           const boxInputs = Array.from(question.element.querySelectorAll(".option-fill-list input"))
             .filter((el) => !el.getAttribute("type") || el.getAttribute("type") === "text");
-          const textInputs = boxInputs.length
+          const textInputs = question.isMobile ? ppStuActiveMobileInputs(question.element) : boxInputs.length
             ? boxInputs
             : Array.from(question.element.querySelectorAll('input[type="text"], input:not([type])'));
           let filledInputs = 0;
           for (let i = 0; i < textInputs.length && i < plainAnswers.length; i++) {
+            if (!mobileStillActive()) break;
             const el = textInputs[i];
             const value = plainAnswers[i];
             if (!el || !value) continue;
