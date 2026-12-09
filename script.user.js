@@ -888,7 +888,8 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
     MASTERY_AUTO: "掌握度自动提升",
     PLAZA_AUTO: "积分课自动学习",
     PLAZA_NEXT_PAGE: "自动翻页",
-    SELF_TEST: "自测答题"
+    SELF_TEST: "自测答题",
+    ZHS_SPECIAL_STUDY: "特殊学习页适配"
   };
 
   const PP_HIKE_STUDY_ORIGIN = "https://hike-teaching-center.polymas.com";
@@ -2189,7 +2190,8 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
                 params: [
                   { name: "忽略习惯弹窗", value: false, type: "boolean" },
                   { name: PP_KEY.AUTO_NEXT, value: true, type: "boolean" },
-                  { name: PP_KEY.MASTERY_AUTO, value: true, type: "boolean" }
+                  { name: PP_KEY.MASTERY_AUTO, value: true, type: "boolean" },
+                  { name: PP_KEY.ZHS_SPECIAL_STUDY, value: true, type: "boolean" }
                 ]
               }
             ]
@@ -15374,6 +15376,7 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
       quizAuto: readParam(ZH_STUDY_PART, "弹题作答", true) !== false,
       ignoreHabit: readParam(PP_KEY.ZHS_CHAPTER, "忽略习惯弹窗", false) === true,
       masteryAuto: readParam(PP_KEY.ZHS_CHAPTER, PP_KEY.MASTERY_AUTO, true) !== false,
+      specialStudy: readParam(PP_KEY.ZHS_CHAPTER, PP_KEY.ZHS_SPECIAL_STUDY, true) !== false,
       captchaNotify: true
     };
   };
@@ -16526,7 +16529,47 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
     }
   };
 
-  const ZH_CLASSROOM_STAGES = [zhStageLegacyShare, zhStageNewShare, zhStageCard, zhStageWisdomMooc, zhStagePractice];
+  const ppZhsSpecialPageKind = (raw) => {
+    try {
+      const { protocol, hostname, pathname } = new URL(raw);
+      if (!/^https?:$/.test(protocol)) return "";
+      if (hostname === "wenda.zhihuishu.com" && /^\/stu\/courseInfo\/studyResource\/?$/.test(pathname)) return "studyResourceList";
+      if (["zhihuishu.com", "hike.zhihuishu.com"].includes(hostname) && /^\/aidedteaching\/sourceLearning\/?$/.test(pathname)) return "sourceLearning";
+      if (hostname === "zhihuishu.com" && /^\/learnPage(?:\/|$)/.test(pathname)) return "learnPageMain";
+      return "";
+    } catch (e) { return ""; }
+  };
+  const ppZhsPickPendingResource = (items) => items.find((item) => item.done === false) || null;
+
+  const zhSpecialViews = {
+    sourceLearning: { ...zhStagePractice, profiles: [zhStagePractice.profiles[0]] },
+    // TODO(实测)：主域页面只在确实出现现有章节结构时启用，不假定与新形态课程同构。
+    learnPageMain: {
+      ...zhStagePractice,
+      profiles: [{ list: ".clearfix.video", current: ".clearfix.video.current_play, .clearfix.video.activeNode",
+        title: ".title, .catalogue_title", done: ".finish-icon, .time_icofinish", media: "#vjs_container video, video, audio" }]
+    }
+  };
+  const zhStageFlip = {
+    id: "flip",
+    label: "特殊资源",
+    match: () => !!zhSpecialViews[ppZhsSpecialPageKind(location.href)] && zhStudyTuning().specialStudy,
+    supportsMedia: () => !!zhSpecialViews[ppZhsSpecialPageKind(location.href)]?.profile(),
+    async step(tune, log) {
+      const view = zhSpecialViews[ppZhsSpecialPageKind(location.href)];
+      if (!view) return false;
+      const profile = view.profile();
+      if (!profile) {
+        const candidates = zhPickAll("main [class], aside [class]").slice(0, 8).map((node) => node.getAttribute("class"));
+        zhLogCadence(log, "zh-special-no-profile", `未识别特殊学习页的资源列表；候选节点：${candidates.join("、") || "无"}`, "warning", 300);
+        return false;
+      }
+      if (!tune.restudy && view.isDone(profile, view.current(profile))) return view.advance(profile, tune, log);
+      return view.step(tune, log);
+    }
+  };
+
+  const ZH_CLASSROOM_STAGES = [zhStageLegacyShare, zhStageNewShare, zhStageCard, zhStageWisdomMooc, zhStageFlip, zhStagePractice];
 
   const zhStageLooksDone = (stage, tune) => {
     if (tune && tune.restudy) return false;
@@ -16554,7 +16597,8 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
     if (/\/singleCourse\//.test(path) || /ai-course-center/.test(path)) {
       return "当前是课程主页，请点击任意章节进入学习页后再使用";
     }
-    if (/wenda\./.test(host) && /studyResource/.test(path)) {
+    if (/wenda\./.test(host) && /studyResource/.test(path) &&
+        (ppZhsSpecialPageKind(location.href) !== "studyResourceList" || !zhStudyTuning().specialStudy)) {
       return "当前是资源列表页，请点击具体资源进入学习页后再使用";
     }
     if (/fusioncourseh5/.test(host) && /\/exam/.test(path)) {
@@ -16601,10 +16645,28 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
     zhRuntime.epoch += 1;
     zhRestudyReset();
     const epoch = zhRuntime.epoch;
+    const startHref = location.href;
+    const managedRoute = stage.id === "flip";
+    const currentRoute = () => !managedRoute || (startHref === location.href && stage.match());
+    const routeTimers = [];
+    const cleanupRoute = () => {
+      if (!managedRoute || zhRuntime.epoch !== epoch) return;
+      routeTimers.forEach(clearTimeout);
+      clearInterval(zhRuntime.watchdog);
+      zhRuntime.watchdog = null;
+      zhRuntime.booted = false;
+      zhRuntime.stage = null;
+      zhRuntime.epoch += 1;
+      window.removeEventListener("pagehide", cleanupRoute);
+      document.removeEventListener("visibilitychange", zhLogPageHidden);
+      ppSetLessonRuntimeActive(false);
+    };
+    if (managedRoute) window.addEventListener("pagehide", cleanupRoute, { once: true });
     log.addLog(`检测到智慧树${stage.label}学习页面`, "primary");
     log.addLog("正在解析任务点，请稍等5-10秒（如果长时间没有反应，请刷新页面）", "warning");
     log.addLog(`播放器最大倍速：${zhSpeedCeiling()}x`, "info");
     const zhKickstartStudy = () => {
+      if (!currentRoute() || (managedRoute && !stage.supportsMedia())) return;
       try {
         zhDismissNoticeDialogs(log);
       } catch (e) {}
@@ -16620,16 +16682,16 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
       } catch (e) {}
     };
     zhKickstartStudy();
-    setTimeout(zhKickstartStudy, 5000);
-    setTimeout(zhKickstartStudy, 9000);
-    setTimeout(zhKickstartStudy, 15000);
-    zhInstallDialogGuard(log);
+    for (const wait of [5000, 9000, 15000]) routeTimers.push(setTimeout(zhKickstartStudy, wait));
+    if (!managedRoute) zhInstallDialogGuard(log);
     zhRuntime.stage = stage;
     zhRuntime.log = log;
     zhRuntime.lastBeat = Date.now();
     if (!zhRuntime.watchdog) {
       zhRuntime.watchdog = setInterval(() => {
         if (!zhRuntime.booted || !zhRuntime.stage) return;
+        if (!currentRoute()) return cleanupRoute();
+        if (managedRoute && !stage.supportsMedia()) return;
         try {
           const media = document.querySelector("#container video") || document.querySelector("video");
           if (media && media.paused && !media.ended) {
@@ -16667,7 +16729,7 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
           }
         } catch (e) {}
         const silent = Date.now() - (zhRuntime.lastBeat || 0);
-        if (silent > 30000 && Date.now() - (zhRuntime.lastRestartAt || 0) > 60000) {
+        if (!managedRoute && silent > 30000 && Date.now() - (zhRuntime.lastRestartAt || 0) > 60000) {
           zhRuntime.lastRestartAt = Date.now();
           zhLogCadence(
             zhRuntime.log,
@@ -16689,8 +16751,9 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
     document.addEventListener("visibilitychange", zhLogPageHidden);
     try {
       zhLogPageHidden();
-      await zhRunClassroomSteps(stage, log, epoch);
+      await zhRunClassroomSteps(stage, log, epoch, currentRoute);
     } finally {
+      if (managedRoute) cleanupRoute();
       if (zhRuntime.epoch === epoch) {
         document.removeEventListener("visibilitychange", zhLogPageHidden);
         ppSetLessonRuntimeActive(false);
@@ -16698,10 +16761,10 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
     }
   };
 
-  const zhRunClassroomSteps = async (stage, log, epoch) => {
+  const zhRunClassroomSteps = async (stage, log, epoch, currentRoute = () => true) => {
     while (zhRuntime.epoch === epoch) {
       await zhSleep(1.1);
-      if (zhRuntime.epoch !== epoch) break;
+      if (zhRuntime.epoch !== epoch || !currentRoute()) break;
       zhRuntime.lastBeat = Date.now();
       let tune = null;
       try {
@@ -16718,6 +16781,10 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
         break;
       }
       try {
+        if (stage.id === "flip" && !stage.supportsMedia()) {
+          await stage.step(tune, log);
+          continue;
+        }
         if (await zhCaptchaHold(tune, log)) continue;
         if (await zhHabitStep(tune, log)) continue;
         if (await zhQuizStep(tune, log)) continue;
@@ -17335,9 +17402,9 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
   const useZhClassroomStudy = async () => {
     const log = useLogStore();
     if (zhRuntime.booted) return;
-    zhInstallDialogGuard(log);
     const host = location.hostname;
     const stage = ZH_CLASSROOM_STAGES.find((item) => item.match(host));
+    if (stage?.id !== "flip") zhInstallDialogGuard(log);
     if (!stage) {
       ppSetLessonRuntimeActive(false);
       log.addLog("当前智慧树页面暂不支持自动学习", "warning");
@@ -17366,6 +17433,63 @@ ppAddStartupStyle(LAYOUT_CSS_GLOBAL);
       return;
     }
     zhBootClassroom(stage, log);
+  };
+
+  const ppZhsSpecialEntry = (name, fallback = false) => {
+    const log = useLogStore();
+    const enabled = zhStudyTuning().specialStudy;
+    log.addLog(`检测到智慧树${name}；特殊学习页适配：${enabled ? "开启" : "关闭"}`, "info");
+    if (enabled || fallback) return useZhClassroomStudy();
+    ppSetLessonRuntimeActive(false);
+  };
+  const useZhLearnPageMain = () => ppZhsSpecialEntry("学习页（learnPage）");
+  const useZhSourceLearning = () => ppZhsSpecialEntry("翻转课学习页（sourceLearning）", location.hostname === "hike.zhihuishu.com");
+  const useZhFlipResourceList = () => {
+    const log = useLogStore();
+    const tune = zhStudyTuning();
+    log.addLog(`检测到智慧树翻转课资源列表页；特殊学习页适配：${tune.specialStudy ? "开启" : "关闭"}`, "info");
+    if (!tune.specialStudy) return useZhClassroomStudy();
+    ppSetLessonRuntimeActive(false);
+    if (!tune.modeOn || !tune.autoNext) return;
+    const href = location.href;
+    const startedAt = Date.now();
+    let clickedAt = null;
+    let timer;
+    const stop = () => {
+      clearInterval(timer);
+      window.removeEventListener("pagehide", stop);
+    };
+    window.addEventListener("pagehide", stop, { once: true });
+    timer = setInterval(() => {
+      const current = zhStudyTuning();
+      if (!current.specialStudy || !current.modeOn || !current.autoNext) return stop();
+      if (href !== location.href) {
+        stop();
+        if (ppZhsSpecialPageKind(location.href) === "sourceLearning") useZhSourceLearning();
+        return;
+      }
+      if (clickedAt !== null) {
+        if (Date.now() - clickedAt < 5000) return;
+        log.addLog("请在已打开的资源页继续；若未打开，请手动点击资源", "info");
+        return stop();
+      }
+      const items = zhPickAll(".file-item").filter(zhVisible).map((node) => ({
+        node, title: zhTxtOf(zhPick(".file-name", node), "资源"),
+        done: !!zhPick(".file-rate .zhihuishu-wancheng, .icon-finish", node)
+      }));
+      if (!items.length) {
+        if (Date.now() - startedAt < 15000) return;
+        // TODO(实测)：只识别参考页面的 .file-item；候选列表仅供诊断。
+        const candidates = zhPickAll("ul[class], ol[class], main [class]").slice(0, 8).map((node) => node.getAttribute("class"));
+        log.addLog(`未识别翻转课列表；候选节点：${candidates.join("、") || "无"}`, "warning");
+        return stop();
+      }
+      const item = ppZhsPickPendingResource(items);
+      if (!item) { log.addLog("翻转课资源已全部完成", "success"); return stop(); }
+      clickedAt = Date.now();
+      log.addLog(`正在打开未完成资源：${item.title}`, "info");
+      item.node.click();
+    }, 500);
   };
 
   const readYktParam = (partName, paramName, fallback = false) => {
@@ -21911,6 +22035,9 @@ function createPPZhsQueue(options = {}) {
   ];
 
   const zhsLogicRules = [
+    { keyword: "zhihuishu.com/learnPage", match: (url) => ppZhsSpecialPageKind(url) === "learnPageMain", logic: useZhLearnPageMain },
+    { keyword: "zhihuishu.com/aidedteaching/sourceLearning", match: (url) => ppZhsSpecialPageKind(url) === "sourceLearning", logic: useZhSourceLearning },
+    { keyword: "wenda.zhihuishu.com/stu/courseInfo/studyResource", match: (url) => ppZhsSpecialPageKind(url) === "studyResourceList", logic: useZhFlipResourceList },
     { keyword: "studyvideoh5.zhihuishu.com", logic: useZhClassroomStudy },
     { keyword: "studyplush5.zhihuishu.com", logic: useZhClassroomStudy },
     { keyword: "studywisdomh5.zhihuishu.com", logic: useZhClassroomStudy },
