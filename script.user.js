@@ -2,7 +2,7 @@
 // @name         |🥇PP网课小助手|飘飘|
 // @namespace    飘飘
 // @license      MIT
-// @version      4.7.5
+// @version      4.7.6
 // @author       PIAOPIAO
 // @description  (´-ω-`)《题库免费、AI 双校验，这合理吗？》｜超星学习通·知到智慧树·雨课堂｜Claude/ChatGPT/Gemini/DeepSeek等N款AI都支持哦｜视频自动播放倍速+章节任务+作业考试全题型自动答题｜手机平板可用｜
 // @icon         https://cdn.jsdmirror.com/gh/piaopiaosir/pp-course-assistant@main/newicon.png
@@ -332,16 +332,13 @@ const LAYOUT_CSS = `@keyframes ppFade{from{opacity:0;transform:translateY(-3px);
 
 .pp-records{display:flex;flex-direction:column;gap:7px;height:100%;}
 .pp-records>.pp-empty{flex:1;}
-.pp-rec-tools,.pp-listen{display:flex;align-items:center;gap:5px;flex-wrap:wrap;flex:none;font-size:10px;color:var(--pp-text-2);}
-.pp-rec-tools input[type=search],.pp-rec-tools select,.pp-listen select{font:inherit;min-width:0;height:24px;border-radius:6px;border:1px solid var(--pp-line);background:#fff;color:inherit;padding:0 4px;}
-.pp-rec-tools input[type=search]{flex:1;min-width:68px;}
+.pp-listen{display:flex;align-items:center;gap:5px;flex-wrap:wrap;flex:none;font-size:10px;color:var(--pp-text-2);}
+.pp-listen select{font:inherit;min-width:0;height:24px;border-radius:6px;border:1px solid var(--pp-line);background:#fff;color:inherit;padding:0 4px;}
 .pp-listen{font-variant-numeric:tabular-nums;gap:4px 6px;border:1px solid var(--pp-line);border-radius:9px;padding:5px 7px;background:#fff;}
 .pp-listen time{color:var(--pp-brand);font-weight:600;}
 .pp-listen input[type=range]{flex:1;min-width:42px;width:72px;accent-color:var(--pp-brand);cursor:pointer;}
 .pp-listen button{color:var(--pp-brand);background:var(--pp-brand-weak);font:inherit;cursor:pointer;border:0;border-radius:5px;padding:4px 6px;}
 .pp-listen .pp-rest{color:#915000;flex-basis:100%;background:#fff5df;}
-.pp-rec-tools label{display:inline-flex;align-items:center;gap:2px;}
-.pp-rec-tools input[type=checkbox]{margin:0;accent-color:var(--pp-brand);}
 .pp-rec-config:disabled{opacity:.5;cursor:default;}
 .pp-tag.is-error{color:#b42318;background:#fee4e2;}
 .pp-scale-card{flex:none;border:1px solid var(--pp-line);border-radius:10px;background:#fff;padding:9px 10px;}
@@ -823,6 +820,18 @@ function rainPracticeVisible(node) {
   return node.getClientRects().length > 0;
 }
 
+const rainResultSelector = ".problem-explain .result-area__status,.problem-explain .right-answer,.problem-remark,.answer-analysis,.problem-analysis,.answer-result,.problem-common__analysis,.problem-common__answer";
+const rainDialogSelector = '#homework-automation-risk-challenge,.el-dialog__wrapper,[role="dialog"],.el-message-box__wrapper,.homework-problem-batch-submit-dialog,.homework-problem-change-guard-dialog';
+
+function rainSelfTestResult(main) {
+  const status = Array.from(main.querySelectorAll(rainResultSelector)).find(el =>
+    rainPracticeVisible(el) && (el.matches(".result-area__status") ?
+      /回答(?:正确|错误)|部分正确/.test(el.innerText) || el.matches(".result-area__status--success,.result-area__status--danger") :
+      el.innerText.trim() || el.querySelector(ppMediaSelector)));
+  return status || Array.from(main.querySelectorAll(".training-partner__exercise-footer button")).find(b =>
+    rainPracticeVisible(b) && /^(已提交|重新作答|重新答题|查看解析)$/.test(b.innerText.trim()));
+}
+
 function scanRainPractice(root, readType, observe) {
   const docs = [root], frames = [];
   const visible = rainPracticeVisible;
@@ -830,7 +839,7 @@ function scanRainPractice(root, readType, observe) {
   const text = el => clean(el?.innerText ?? el?.textContent);
   const groups = [];
   let inaccessible = false;
-  const boxes = ".subject-item,.exercise-item,.question-item,.quiz-question,[data-question-id],[data-problem-id]";
+  const boxes = ".subject-item,.exercise-item,.question-item,.quiz-question";
   const labels = 'label,[role=radio],[role=checkbox],.option-item,.radio-option,.checkbox-option,ul[class*="list-unstyled"] > li';
   const letter = /^[A-H](?:\s*[.、．)）:：]\s*|\s+)/i;
   const optionText = el => {
@@ -844,6 +853,15 @@ function scanRainPractice(root, readType, observe) {
     observe(doc);
     const all = (el, sel) => Array.from(el.querySelectorAll(sel)).filter(visible);
     if (all(doc, "#homework-automation-risk-challenge,.homework-problem-change-guard-dialog,.homework-problem-batch-submit-dialog").length) return { state:"confirm" };
+    const exercises = all(doc, ".training-partner__exercise-main");
+    for (const main of exercises) {
+      const result = rainSelfTestResult(main);
+      if (result || all(main, rainResultSelector).length) {
+        const single = doc === root && exercises.length === 1 && all(main, ".subject-item").length === 1 &&
+          main.parentElement.querySelector(".exercise-header .unit-tag")?.textContent.trim() === "自测";
+        return { state:"answered", main, result:single ? result : null };
+      }
+    }
     if (all(doc, ".quiz-result,.exam-result,.exam-analysis,.score-report,.answer-analysis,.problem-analysis").length) return { state:"review" };
     for (const frame of all(doc, "iframe")) {
       if (docs.length >= 12 || frame.id.startsWith("ueditor_")) continue;
@@ -853,9 +871,14 @@ function scanRainPractice(root, readType, observe) {
         if (!docs.includes(child)) { docs.push(child); frames.push(frame); }
       } catch { inaccessible = true; }
     }
-    const targets = all(doc, boxes).filter(node => !all(node, boxes).length);
+    const containers = all(doc, boxes);
+    const targets = containers.filter(node => !all(node, boxes).length);
+    const byId = all(doc, "[data-question-id],[data-problem-id]").filter(el =>
+      !el.matches("input,textarea,select,button,label,option") && !el.closest(boxes) && !el.querySelector(boxes) &&
+      el.querySelector(labels + ",textarea,input.blank-item-dynamic,input[placeholder=\"输入答案\"]"));
+    targets.push(...byId.filter(el => !byId.some(other => el !== other && el.contains(other))));
     if (!targets.length) {
-      for (const node of all(doc, ".item-body,.problem-body,.question-stem,.quiz-stem,fieldset,[role=radiogroup]")) {
+      for (const node of all(doc, ".item-body,.problem-body,.problem-common__body,.question-stem,.quiz-stem,fieldset,[role=radiogroup]")) {
         let scope = node;
         for (let level = 0; scope && level < 4 && scope !== doc.body; level++,scope = scope.parentElement) {
           if (all(scope, labels + ",textarea,input.blank-item-dynamic").length) {
@@ -885,8 +908,8 @@ function scanRainPractice(root, readType, observe) {
       if (item.closest(".is-disabled,[aria-disabled=true]")) continue;
       const take = sel => all(item, sel)[0];
       const heading = take(".item-type,.question-type,.quiz-type");
-      const stem = take(".problem-body,.question-stem,.quiz-stem,.question-title,h4,legend") ||
-        (item.matches(".problem-body,.question-stem,.quiz-stem") ? item : null);
+      const stem = take(".problem-body,.problem-common__body,.question-stem,.quiz-stem,.question-title,h4,legend") ||
+        (item.matches(".problem-body,.problem-common__body,.question-stem,.quiz-stem") ? item : null);
       let options = all(item, labels).filter(el => !all(el, labels).length);
       if (!options.length) {
         const letters = Array.from(item.querySelectorAll("div,p,li,button,span")).filter(el =>
@@ -896,14 +919,25 @@ function scanRainPractice(root, readType, observe) {
             el.parentElement !== options[0].parentElement)) continue;
       }
       const fields = all(item, 'textarea,input.blank-item-dynamic,input[placeholder="输入答案"]');
-      if (options.length < 2 && !fields.length) continue;
+      let editor;
+      if (readType(text(heading)) === "4" && stem?.matches(".problem-common__body") &&
+          item.closest(".training-partner__exercise-main")) {
+        const frames = all(item, '.ueditor-wrapper iframe[id^="ueditor_"]');
+        if (frames.length) {
+          const frame = frames[0], body = frame.contentDocument?.body;
+          if (frames.length !== 1 || fields.length || !body?.isContentEditable ||
+              frame.closest('.is-disabled,[aria-disabled=true]')) continue;
+          editor = {frame,body};
+        }
+      }
+      if (options.length < 2 && !fields.length && !editor) continue;
       if (options.length > 26 || options.some(el => el.matches(":disabled,.is-disabled,[aria-disabled=true]") ||
           (el.closest("button")?.form && el.closest("button").type !== "button") ||
           el.querySelector("input:disabled")) || fields.some(el => el.disabled || el.readOnly)) continue;
       let type = readType(text(heading) || text(item).slice(0, 35));
       if (!type && item.querySelector('[type=checkbox],[role=checkbox],.el-checkbox')) type = "1";
       if (!type && item.querySelector('[type=radio],[role=radio],.el-radio')) type = "0";
-      if (!type || (["0","1","3"].includes(type) ? options.length < 2 : !fields.length)) continue;
+      if (!type || (["0","1","3"].includes(type) ? options.length < 2 : !fields.length && !editor)) continue;
       const parts = [];
       const nodes = doc.createTreeWalker(stem || item, 4);
       for (let node; (node = nodes.nextNode());) {
@@ -918,14 +952,20 @@ function scanRainPractice(root, readType, observe) {
       if (!title) continue;
       const resources = [...item.querySelectorAll("img")];
       if (resources.some(el => !el.matches("[src]:not([src='']),[data-src],[data-original],[data-actualsrc],[data-lazy-src],[data-latex],[data-slatex],[data-echo]"))) continue;
-      const values = options.map(el => optionText(el).replace(letter,"").trim() || (el.querySelector(ppMediaSelector) ? "[图片选项]" : ""));
+      const values = options.map(el => {
+        const body = el.querySelector(".option-item__text");
+        const value = body ? text(body) : el.querySelector(".option-item__label") ? "" : optionText(el).replace(letter,"").trim();
+        return value || ((body || el).querySelector(ppMediaSelector) ? "[图片选项]" : "");
+      });
       if (values.some(v => !v)) continue;
       const materials = all(item,ppMaterialSelector);
       const adjacent = item.previousElementSibling;
       if (adjacent?.matches(ppMaterialSelector) && visible(adjacent)) materials.unshift(adjacent);
-      const key = JSON.stringify([item.dataset.questionId,item.dataset.problemId,type,title,values,fields.length,
+      const number = text(take(".problem-item-index"));
+      const key = JSON.stringify([item.dataset.questionId,item.dataset.problemId || fields[0]?.dataset.problemId,
+        number,type,title,values,fields.length,
         ppRichKey(stem || item),...materials.map(ppRichKey),...options.map(ppRichKey)]);
-      rows.push({item,type,title,stem,materials,options,values,fields,key,doc});
+      rows.push({item,type,title,number,stem,materials,options,values,fields,editor,key,doc});
     }
     if (rows.length) groups.push(rows);
   }
@@ -1100,18 +1140,6 @@ function recordKind(row) {
   if (row.skipped) return "skipped";
   if (Array.isArray(row.answer) ? !row.answer.length : !row.answer) return "error";
   return ["ai", "verify", "cache"].includes(row.source) ? row.source : "bank";
-}
-
-function filterRecords(rows, keyword, kind, runId) {
-  const needle = keyword.trim().toLowerCase();
-  if (!kind && !needle && runId == null) return rows;
-  return rows.filter(row => {
-    if (runId != null && row.runId !== runId) return false;
-    if (kind && recordKind(row) !== kind) return false;
-    if (!needle || String(row.title || "").toLowerCase().includes(needle)) return true;
-    const answers = Array.isArray(row.answer) ? row.answer : [row.answer];
-    return answers.some(value => String(value ?? "").toLowerCase().includes(needle));
-  });
 }
 
 function migratePreferences(defaults, saved) {
@@ -1406,8 +1434,6 @@ function migratePreferences(defaults, saved) {
   var _unsafeWindow = (typeof unsafeWindow !== "undefined" && unsafeWindow) || window;
 
   const pageScope = createPageScope();
-  const rainManualKey = "pp.ykt.manual.v1";
-  const rainManual = () => _GM_getValue(rainManualKey, false) === true;
   window.addEventListener("pagehide", event => {
     if (!event.persisted) pageScope.dispose();
   });
@@ -2793,7 +2819,7 @@ function migratePreferences(defaults, saved) {
   const useQuestionStore = pinia.defineStore("questionStore", {
     state: () => ({
       questionList: [], currentRows: [], currentRun: -1, historyEnd: null,
-      serial: 0, currentOffset: 0, keyword: "", kind: "", onlyCurrent: false
+      serial: 0, currentOffset: 0
     }),
     actions: {
       addQuestion(question, runId = 0) {
@@ -2826,9 +2852,6 @@ function migratePreferences(defaults, saved) {
         this.currentOffset += this.currentRows.length;
         this.currentRows = [];
         this.historyEnd = null;
-        this.keyword = "";
-        this.kind = "";
-        this.onlyCurrent = false;
       }
     }
   });
@@ -3266,9 +3289,7 @@ function migratePreferences(defaults, saved) {
               vue.h("span", { title: progress.detail },
                 progress.detail && progress.detail !== "等待任务开始"
                   ? progress.detail
-                  : ppPlatformOf(location.href) === "ykt" && rainManual()
-                    ? "手动模式 · 请自行操作播放器"
-                    : "进入课程章节或答题页面后自动运行"
+                  : "进入课程章节或答题页面后自动运行"
               )
             ])
           ]);
@@ -3312,7 +3333,6 @@ function migratePreferences(defaults, saved) {
         return active ? active.name : "默认模式";
       });
       const platform = ppPlatformOf(location.href);
-      const isRain = platform === "ykt";
       let lastRequired;
       const checkRequired = () => {
         const items = [];
@@ -3332,18 +3352,6 @@ function migratePreferences(defaults, saved) {
           if (!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
             first.animate?.([{ backgroundColor: "#ffdf86" }, { backgroundColor: "transparent" }], 1600);
           }
-        }
-      };
-      const manualAtLoad = isRain && rainManual();
-      const switchRain = () => {
-        const label = manualAtLoad ? "恢复自动运行" : "改为手动模式";
-        if (!window.confirm("雨课堂将" + label + "并刷新当前页。请先保存笔记或答卷。其他已打开的雨课堂标签需刷新后生效。")) return;
-        try {
-          _GM_setValue(rainManualKey, !manualAtLoad);
-          if (rainManual() !== !manualAtLoad) throw new Error();
-          window.location.reload();
-        } catch {
-          logs.addLog("无法保存雨课堂启动偏好，请检查油猴存储权限。", "warning");
         }
       };
       const connState = vue.computed(() => {
@@ -3419,9 +3427,7 @@ function migratePreferences(defaults, saved) {
         vue.h("div", { class: "pp-statusrow" }, [
           ppChip("服务器 · " + (props.serverConfig.location || "未知"), { icon: "server" }),
           ppChip(connState.value.label, { tone: connState.value.tone, dot: connState.value.dot, title: connState.value.title }),
-          isRain ? vue.h("button", { type: "button", class: "pp-rec-config pp-rain-toggle",
-            title: "更改雨课堂启动方式并刷新当前页", onClick: switchRain },
-            manualAtLoad ? "恢复自动运行" : "切为手动") : ppChip(modeLabel.value, { icon: "sliders" }),
+          ppChip(modeLabel.value, { icon: "sliders" }),
           platform === "zhs" ? vue.h("button", { type: "button", class: "pp-rec-config",
             title: "依次定位可见目录内的未完成必学项", onClick: checkRequired }, "核对必学") : null
         ]),
@@ -3853,7 +3859,7 @@ function migratePreferences(defaults, saved) {
       };
       const AUTO_SUBMIT_HINTS = {
         cx: "开启后填涂率达标自动提交章节测验",
-        ykt: "开启后作业填完自动提交，考试只填不交卷"
+        ykt: "作业填完自动提交，自测逐题提交并在显示结果后进入下一题，考试只填不交卷"
       };
 
       const hasParam = (part, name) => part.params.some((p) => p.name === name);
@@ -4550,43 +4556,14 @@ function migratePreferences(defaults, saved) {
         )
       ]);
       const pageSize = 50;
-      const records = vue.computed(() => filterRecords(props.questionList, history.keyword, history.kind,
-        history.onlyCurrent ? progress.runId : null));
-      const page = vue.computed(() => historyPage(records.value.length, history.historyEnd, pageSize));
-      vue.watch(() => [history.keyword, history.kind, history.onlyCurrent, history.onlyCurrent && progress.runId],
-        () => { history.historyEnd = null; });
-      const filters = () => vue.h("div", { class: "pp-rec-tools" }, [
-        vue.h("input", { type: "search", placeholder: "搜题干或答案", "aria-label": "搜题干或答案",
-          value: history.keyword, onInput: e => { history.keyword = e.target.value; } }),
-        vue.h("select", { "aria-label": "记录状态", value: history.kind, onChange: e => { history.kind = e.target.value; } },
-          ["", "error", "skipped", "bank", "ai", "verify", "cache"].map(kind =>
-            vue.h("option", { value: kind }, statusLabel[kind] || "全部状态"))),
-        vue.h("label", null, [
-          vue.h("input", { type: "checkbox", checked: history.onlyCurrent,
-            onChange: e => { history.onlyCurrent = e.target.checked; } }), "本轮"
-        ]),
-        vue.h("label",{title:"普通选择题的文字答案在本机保留 30 分钟，最多 100 条，关闭后清除"},[
-          vue.h("input",{type:"checkbox",checked:ppMemo.value,onChange:e=>{
-            ppMemo.value=e.target.checked;
-            _GM_setValue("pp.memo.on",ppMemo.value);
-            if (!ppMemo.value) _GM_setValue("pp.memo.rows",[]);
-          }}),"本地缓存"]),
-        vue.h("button",{type:"button",class:"pp-rec-config",onClick:()=>{
-          rainAnswers.clear(); _GM_setValue("pp.memo.rows",[]);
-          useLogStore().addLog("已清空本地答案缓存","info");
-        }},"清缓存"),
-        vue.h("button", { type: "button", class: "pp-rec-config", disabled: !props.questionList.length,
-          onClick: () => {
-            if (window.confirm("清空本页全部 " + props.questionList.length + " 条记录？包含筛选外的记录，当前任务进度会保留。")) history.clearQuestion();
-          } }, "清空全部")
-      ]);
+      const page = vue.computed(() => historyPage(props.questionList.length, history.historyEnd, pageSize));
       const renderedRecords = vue.computed(() => {
         const { start, end } = page.value;
-        return records.value.slice(start, end).map(renderRecord);
+        return props.questionList.slice(start, end).map(renderRecord);
       });
       const pageControls = () => {
         const { start, end, newer } = page.value;
-        if (records.value.length <= pageSize) return null;
+        if (props.questionList.length <= pageSize) return null;
         const button = (label, disabled, target) => vue.h("button", {
           type: "button", class: "pp-rec-config", disabled,
           onClick: () => { history.historyEnd = target; }
@@ -4594,7 +4571,7 @@ function migratePreferences(defaults, saved) {
         return vue.h("nav", { class: "pp-list-head", "aria-label": "答题记录分页" }, [
           button("更早", start === 0, start),
           vue.h("span", null, (start + 1) + " – " + end),
-          button("更新", end === records.value.length, newer),
+          button("更新", end === props.questionList.length, newer),
           button("最新", history.historyEnd == null, null)
         ]);
       };
@@ -4606,12 +4583,11 @@ function migratePreferences(defaults, saved) {
         vue.h("div", { class: "pp-list-head" }, [
           vue.h("b", null, "答题记录"),
           vue.h("span", { title: "仅本页内存，最多 2000 条，满后分批移除最早记录" },
-            records.value.length + " / " + props.questionList.length + " 条 · 上限 2000")
-        ]), filters(), pageControls(),
-        records.value.length
+            props.questionList.length + " 条 · 上限 2000")
+        ]),
+        pageControls(),
+        props.questionList.length
           ? renderedRecords.value
-          : props.questionList.length
-          ? ppEmpty({ icon: "list", title: "没有匹配的记录", desc: "可修改关键词或筛选条件" })
           : ppEmpty({ icon: "list", title: "还没有答题记录", desc: "进入作业、章节测验或考试后，答题结果会汇总在这里" })
       ]);
     }
@@ -6687,18 +6663,6 @@ function migratePreferences(defaults, saved) {
           }),
           vue.h("div", { class: "pp-ai-sendrow" }, [
             renderModelSelector(),
-            vue.h("button",{type:"button",class:"pp-rec-config",disabled:loadingHistory.value||streaming.value,
-              onMousedown:e=>e.preventDefault(),onClick:()=>{
-                const sel=window.getSelection();
-                const node=sel?.anchorNode?.parentElement;
-                const text=String(sel||"").trim();
-                if (!text || node?.closest("input,textarea,[contenteditable=true]") || draft.value.length+text.length>AI_CHAT_MAX_LENGTH) {
-                  useLogStore().addLog("请先选中正文，合计不超过 500 字。","warning");
-                  return;
-                }
-                draft.value+=text;
-                inputRef.value?.focus();
-              }},"带入选区"),
             vue.h("span", { class: ["pp-ai-count", overLimit.value ? "is-over" : ""] }, draft.value.length + "/" + AI_CHAT_MAX_LENGTH),
             streaming.value
               ? vue.h("button", {
@@ -8656,11 +8620,6 @@ function migratePreferences(defaults, saved) {
     });
   };
 
-  const ppMemo = vue.shallowRef(_GM_getValue("pp.memo.on",false)===true);
-  const memoRows = () => {
-    const rows = _GM_getValue("pp.memo.rows",[]);
-    return Array.isArray(rows) ? rows.filter(r=>r?.until>Date.now() && Array.isArray(r.answer)) : [];
-  };
   const fetchAnswerData = async (question) => {
     const isZhs = String(question.workType) === "zhs";
     const isYkt = String(question.workType) === "ykt";
@@ -8785,13 +8744,6 @@ function migratePreferences(defaults, saved) {
       })();
     }
 
-    const memoKey = ppMemo.value && token && !verifyAnswer && !useAIOnly && !ppNormalReviewEnabled() &&
-      ["0","1","3"].includes(question.type) && !/<audio|audioplay|ans-insertaudio/i.test(questionData.questionData) ?
-      md5(JSON.stringify([token,userId,questionData.refer,questionData.questionData])) : "";
-    if (memoKey && !isReadOnly()) {
-      const hit = memoRows().find(r=>r.id===memoKey);
-      if (hit) return {code:200,data:{answer:hit.answer,source:"cache"}};
-    }
     const startTaskId = window.__getAnswerTaskId__ ? window.__getAnswerTaskId__() : 0;
 
     const answerIntervalParam = answerParamsPart?.params.find(p => p.name === PP_KEY.ANSWER_GAP);
@@ -8959,11 +8911,6 @@ function migratePreferences(defaults, saved) {
       return finalResponse;
     }
 
-    const answer = firstResponse?.data?.answer;
-    if (memoKey && ppMemo.value && firstResponse?.code===200 && !isReadOnly() && Array.isArray(answer) &&
-        answer.length && answer.every(a=>typeof a==="string" && a.trim() && !/[<>]/.test(a)) && answer.join("").length<1000) {
-      try { _GM_setValue("pp.memo.rows",[{id:memoKey,answer,until:Date.now()+1800000},...memoRows().slice(0,99)]); } catch {}
-    }
     return firstResponse;
   };
 
@@ -19280,7 +19227,15 @@ function createPPZhsQueue(options = {}) {
   const yktJobs = () => Array.from(document.querySelectorAll(YKT_SEL.job));
   const yktJobTag = (el) => (el.querySelector(YKT_SEL.jobTag)?.textContent || "").trim();
   const yktJobTitle = (el) => (el.querySelector(YKT_SEL.jobTitle)?.textContent || "").trim() || "未知任务点";
-  const yktJobDone = (el) => !!el.querySelector(YKT_SEL.jobDone);
+  const jobKey = (el, index) => JSON.stringify([
+    rainPracticePath(location).match(/^\/ai-workspace\/lms-graph(?:-mobile)?\/\d+/i)?.[0],
+    el.getAttribute("data-leaf-id") || el.getAttribute("data-id") || el.id || (index ?? yktJobs().indexOf(el)),
+    yktJobTag(el), yktJobTitle(el)
+  ]);
+  const finishedSelfTests = new Map(), finishedSelfTestJobs = new Set();
+  const seenRainResults = new WeakSet();
+  const yktJobDone = (el, index) => !!el.querySelector(YKT_SEL.jobDone) ||
+    (yktJobTag(el) === "自测" && finishedSelfTestJobs.has(jobKey(el,index)));
 
   const yktExpandTree = async () => {
     for (let i = 0; i < 5; i++) {
@@ -19541,7 +19496,7 @@ function createPPZhsQueue(options = {}) {
       } catch (e) {}
       const bootPath = String(location.pathname || "");
       const bootRoute = /\/v2\/web\/|\/ai-workspace\/|\/pro\/lms|\/studentCards/.test(bootPath);
-      if (bootEnabled && bootRoute && !rainManual()) installYktScreenGuard();
+      if (bootEnabled && bootRoute) installYktScreenGuard();
     }
   } catch (e) {}
 
@@ -20125,24 +20080,30 @@ function createPPZhsQueue(options = {}) {
       ...Array.from(item.querySelectorAll(PP_YKT_WORK.textarea)),
     ].filter((f) => !/checkbox|radio/i.test(String(f.type || "")));
 
-    if (fields.length > 1 && (texts.length !== fields.length || texts.some(t=>!t))) return false;
+    if ((fields.length > 1 || (visibleFields && typeCode === "2")) &&
+        (!fields.length || answers.length !== fields.length || texts.some(t=>!t))) return false;
     let written = 0;
     fields.forEach((field, index) => {
       if (current && (!current() || !rainPracticeVisible(field) || field.disabled || field.readOnly)) return;
       const text = texts[index] == null ? texts[0] : texts[index];
       if (!text) return;
       try {
-        const proto = field.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const view = field.ownerDocument.defaultView;
+        const proto = (field.tagName === "TEXTAREA" ? view.HTMLTextAreaElement : view.HTMLInputElement).prototype;
         const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
         if (setter) setter.call(field, text);
         else field.value = text;
-        field.dispatchEvent(new Event("input", { bubbles: true }));
-        field.dispatchEvent(new Event("change", { bubbles: true }));
+        field.dispatchEvent(new view.Event("input", { bubbles: true }));
+        field.dispatchEvent(new view.Event("change", { bubbles: true }));
         written += 1;
       } catch (e) {}
     });
 
-    if (visibleFields) return written > 0;
+    if (visibleFields) {
+      if (!written || written !== fields.length) return false;
+      await delay(0.15);
+      return (!current || current()) && fields.every((field,i) => field.value.trim() === texts[i]);
+    }
     const frames = Array.from(item.querySelectorAll(PP_YKT_WORK.ueditor));
     frames.forEach((frame, index) => {
       const text = texts[index] == null ? texts[0] : texts[index];
@@ -20345,7 +20306,6 @@ function createPPZhsQueue(options = {}) {
 
     try {
       if (nav.length && !nav[0].classList.contains("active")) {
-        logStore.addLog("从第 1 题开始逐题检查", "primary");
         nav[0].scrollIntoView({ block: "center" });
         nav[0].click();
         await delay(1.2);
@@ -20422,10 +20382,7 @@ function createPPZhsQueue(options = {}) {
         ppLogAnswerSkipped(logStore.addLog, handled);
         if (!autoSwitch) break;
         const jumped = await ppYktAdvance(exDoc, { allowSubmit: false, logStore });
-        if (!jumped) {
-          logStore.addLog("本题已答，且没有其它未作答的题目了", "info");
-          break;
-        }
+        if (!jumped) break;
         await delay(0.6);
         continue;
       }
@@ -20476,19 +20433,14 @@ function createPPZhsQueue(options = {}) {
         try {
           run.addQuestion(question);
         } catch (e) {}
-        logStore.addLog(
-          answerData && answerData.code === 403
-            ? `第${handled}题查询失败：服务端暂不支持雨课堂（${msg}）`
-            : `第${handled}题查询失败：${msg}`,
-          "danger",
-        );
+        ppLogAnswerQueryFailed(logStore.addLog, handled, answerData?.msg);
       }
 
       if (autoSubmit && filledOk) {
         const submitted = await ppYktCommitQuestion(exDoc, logStore);
         if (submitted) {
           await ppYktConfirmHold(exDoc, logStore);
-          logStore.addLog(`第${handled}题已提交`, "success");
+          ppLogAnswerSubmitNote(logStore.addLog, "submitted");
         }
       }
 
@@ -20503,10 +20455,7 @@ function createPPZhsQueue(options = {}) {
         break;
       }
       const moved = await ppYktAdvance(exDoc, { allowSubmit: autoSubmit && filledOk, logStore });
-      if (!moved) {
-        logStore.addLog("已到最后一题或切换失败，结束本次作答", "primary");
-        break;
-      }
+      if (!moved) break;
       await delay(0.6);
     }
     try {
@@ -20697,14 +20646,80 @@ function createPPZhsQueue(options = {}) {
     rainPracticeSession = null;
   };
   pageScope.add(stopRainPractice);
-  const rainPracticeEnabled = kind => !rainManual() &&
+  const rainPracticeEnabled = kind =>
     !readYktParam(PP_KEY.MODE, PP_KEY.ONLY_VIDEO, false) &&
     !readYktParam(PP_KEY.MODE, PP_KEY.REVIEW, false) &&
     (kind !== "自测" || readYktParam(PP_KEY.YKT_CHAPTER, PP_KEY.SELF_TEST, true) !== false);
 
+  const writeRainEssay = async ({frame,body}, answers, current) => {
+    const text = answers.join("\n").trim();
+    if (!text || !current()) return false;
+    try {
+      let ue = frame.contentWindow.editor;
+      if (ue?.body !== body) ue = Object.values(_unsafeWindow.UE?.instants || {}).find(e => e?.body === body);
+      if (!ue?.isReady || ue.options?.readonly || typeof ue.setContent !== "function") return false;
+      ue.setContent("<p>" + escapeHtml(text).replace(/\r?\n/g,"</p><p>") + "</p>");
+      ue.fireEvent?.("contentChange");
+      await delay(0.2);
+      return current() && ppYktFlat(body.innerText) === ppYktFlat(text);
+    } catch { return false; }
+  };
+
+  const rainBlocked = doc => Array.from(doc.querySelectorAll(rainDialogSelector)).some(rainPracticeVisible);
+  const rainUsable = el => !el.matches(":disabled,.disabled,.is-disabled,.is-loading,[aria-disabled=true],[aria-busy=true]");
+
+  const submitRainSelfTest = async (row, current, running, onSubmitted) => {
+    const main = row.item.closest(".training-partner__exercise-main");
+    const visible = (root, selector) => Array.from(root.querySelectorAll(selector)).filter(rainPracticeVisible);
+    const enabled = () => readYktParam(PP_KEY.ANSWER, PP_KEY.AUTO_SUBMIT, true) === true;
+    if (!enabled()) return "autoOff";
+    const number = () => row.item.querySelector(".problem-item-index")?.textContent.trim();
+    const index = number();
+    if (!main || !index || rainPracticeRoute(location.href)?.kind !== "自测" ||
+        main.parentElement.querySelector(".exercise-header .unit-tag")?.textContent.trim() !== "自测" ||
+        !row.item.matches(".subject-item")) return "manual";
+    const footer = ".training-partner__exercise-footer";
+    const same = () => running() && enabled() && rainPracticeVisible(main) && number() === index &&
+      main.contains(row.item) && rainPracticeVisible(row.item) && visible(main, ".subject-item").length === 1;
+    const blocked = () => rainBlocked(row.doc);
+    const result = () => rainSelfTestResult(main);
+    const values = () => JSON.stringify([row.fields.map(f=>f.value),row.options.map(ppYktOptionChosen),row.editor?.body.innerHTML]);
+    const original = values();
+    for (let i = 0; i < 20; i++) {
+      if (!same() || !current() || values() !== original || result() || blocked()) return "";
+      const buttons = visible(main, footer + " button.submit-btn");
+      const button = buttons[0];
+      if (buttons.length === 1 && rainUsable(button) && button.innerText.trim() === "提交" && button.type === "button") {
+        button.click();
+        for (let j = 0; j < 80; j++) {
+          await delay(0.15);
+          if (!same() || blocked()) return "";
+          if (!result()) continue;
+          await delay(0.35);
+          if (!same() || blocked()) return "";
+          const confirmed = result();
+          if (!confirmed) return "";
+          onSubmitted(confirmed);
+          return "submitted";
+        }
+        return "";
+      }
+      await delay(0.15);
+    }
+    return "manual";
+  };
+
   const rainQuestionHtml = row => {
     const {item,stem,options,fields,materials} = row;
     const source = ppDecryptQuestionClone(item,"ykt") || item;
+    if (item.matches(".subject-item") && stem?.matches(".problem-common__body")) {
+      const blanks = '.blank-item-dynamic,input[placeholder="输入答案"]';
+      const labels = ".problem-common__options li label";
+      const raw = row.type === "2" ? fields.length && fields.length === item.querySelectorAll(blanks).length &&
+        fields.every(el => stem.contains(el) && el.matches(blanks)) :
+        options.length >= 2 && options.length === item.querySelectorAll(labels).length && options.every(el => el.matches(labels));
+      if (raw || row.editor) return materials.filter(el => !item.contains(el)).map(el => el.outerHTML).join("") + source.outerHTML;
+    }
     const copy = source === item ? item.cloneNode(true) : source;
     const orig = Array.from(item.querySelectorAll("*")), nodes = copy.querySelectorAll("*");
     for (const n of [copy,...nodes]) for (const k of ["ppOption","ppBlank","ppStemNode","ppMaterial","ppType"]) if (n.dataset?.[k]!=null) delete n.dataset[k];
@@ -20717,12 +20732,13 @@ function createPPZhsQueue(options = {}) {
       if (/^[A-H]$/i.test(opt.firstElementChild?.textContent.trim()) && opt.childElementCount > 1) opt.firstElementChild.remove();
     }
     for (const el of fields) node(el).dataset.ppBlank = "";
-    if (stem && stem !== item && ![...options,...fields].some(el=>stem.contains(el))) {
+    if (stem && stem !== item && !options.some(el=>stem.contains(el))) {
       if (!stem.matches(".problem-body")) node(stem).dataset.ppStemNode = "";
     } else {
       const body = document.createElement("div");
       body.innerHTML = copy.innerHTML;
       body.querySelectorAll("[data-pp-option],.item-type,.question-type,.quiz-type,button,textarea,script,style," + ppMaterialSelector).forEach(n=>n.remove());
+      body.querySelectorAll("[data-pp-blank]").forEach(n => n.removeAttribute("data-pp-blank"));
       body.removeAttribute("data-pp-type");
       body.className = "problem-body";
       if (!body.querySelector(ppMediaSelector + ",table,input")) {
@@ -20737,24 +20753,67 @@ function createPPZhsQueue(options = {}) {
     return copy.outerHTML;
   };
 
-  const rainAnswers = new Map();
+  const nextRainTask = (jobs, index) => {
+    const onlyAnswer = readYktParam(PP_KEY.MODE, PP_KEY.ONLY_ANSWER, false);
+    const tags = ppYktAllowedTags({
+      wantVideo: !onlyAnswer, wantAnswer: true, selfTestEnabled: true,
+      yktMode: onlyAnswer ? "answer" : "normal",
+      autoComment: readYktParam(PP_KEY.YKT_CHAPTER, "自动评论", false)
+    });
+    const next = jobs.find((el,i) => i > index &&
+      tags.includes(yktJobTag(el)) && !yktJobDone(el,i) && rainUsable(el) && el.getClientRects().length);
+    if (!next) return;
+    next.scrollIntoView({block:"center"});
+    next.click();
+    return next;
+  };
+
   const startRainPractice = (kind, stillHere) => {
     stopRainPractice();
     const log = useLogStore();
-    if (!rainPracticeEnabled(kind)) {
-      log.addLog("检测到雨课堂" + kind + "，当前模式或设置已关闭该功能。", "info");
-      return;
-    }
+    if (!rainPracticeEnabled(kind)) return;
     const scope = rainPracticeSession = createPageScope();
     const active = () => !scope.closed && !pageScope.closed && stillHere() && rainPracticeEnabled(kind);
     const progress = useProgressStore();
     let run = null, busy = false, lastSeen = "", lastState = "", timer = null;
-    const processed = new Set(), failed = new Set();
-    const paper = rainPracticePath(location).replace(/(studentQuiz\/\d+)\/\d+$/i,"$1");
-    const lastKey = "pp.rain.last."+md5(paper+getUidRealtime());
-    const resume = _GM_getValue(lastKey,null);
-    if (resume?.until>Date.now() && resume.path!==rainPracticePath(location))
-      log.addLog("上次已核对填入的位置为 "+resume.path+"，请以平台保存状态为准。","info");
+    const processed = new Set();
+    const path = kind === "自测" && rainPracticeRoute(location.href)?.path;
+    let pendingResult, manualRow, openedMenu = false;
+    const bindJob = key => {
+      finishedSelfTests.set(path,key);
+      if (key) finishedSelfTestJobs.add(key);
+    };
+    const finishSelfTest = result => {
+      const jobs = document.querySelectorAll(YKT_SEL.job + ".is-active");
+      bindJob(jobs.length === 1 && yktJobTag(jobs[0]) === "自测" ? jobKey(jobs[0]) : null);
+      seenRainResults.add(result);
+      observer.disconnect();
+      cached = null;
+    };
+    const advanceSelfTest = () => {
+      if (!readYktParam(PP_KEY.YKT_CHAPTER, PP_KEY.AUTO_NEXT, true) || rainBlocked(document)) return;
+      const jobs = yktJobs();
+      const current = jobs.filter(el => el.classList.contains("is-active"));
+      const job = current[0];
+      if (current.length > 1 || (job && yktJobTag(job) !== "自测")) return;
+      if (!job) {
+        const menu = document.querySelector(".content-main .menu-nav-btn");
+        if (!openedMenu && menu && rainPracticeVisible(menu) && menu.innerText.trim() === "目录") {
+          openedMenu = true;
+          menu.click();
+        }
+        return;
+      }
+      const index = jobs.indexOf(job);
+      const key = jobKey(job,index), expected = finishedSelfTests.get(path);
+      if (expected && expected !== key) return;
+      if (!expected) bindJob(key);
+      const next = nextRainTask(jobs,index);
+      if (next) {
+        scope.dispose();
+        log.addLog(`切换到下一节：${yktJobTitle(next)}`, "primary");
+      }
+    };
     const hints = {
       review: "当前为成绩或解析页面，已停止查题。",
       confirm: "页面需要手动验证或确认，处理后将重新检查。",
@@ -20780,12 +20839,29 @@ function createPPZhsQueue(options = {}) {
       if (busy || !active()) return;
       busy = true;
       try {
+        if (path && finishedSelfTests.has(path)) return advanceSelfTest();
         const pending = sample();
+        if (path && rainBlocked(document)) {
+          pendingResult = null;
+          return;
+        }
+        if (path && pending.result && !seenRainResults.has(pending.result) &&
+            (!processed.size || (manualRow && pending.main.contains(manualRow.item) &&
+              manualRow.item.querySelector(".problem-item-index")?.textContent.trim() === manualRow.number))) {
+          if (pendingResult === pending.result) {
+            finishSelfTest(pending.result);
+            return advanceSelfTest();
+          }
+          pendingResult = pending.result;
+          cached = null;
+          return;
+        }
+        pendingResult = null;
         if (pending.state !== "ready") {
           lastSeen = "";
           if (pending.state !== lastState && (pending.state !== "empty" || Date.now() - started > 10000)) {
             lastState = pending.state;
-            log.addLog(hints[lastState], "warning");
+            if (hints[lastState]) log.addLog(hints[lastState], "warning");
           }
           return;
         }
@@ -20795,12 +20871,11 @@ function createPPZhsQueue(options = {}) {
           return;
         }
         lastState = "ready";
-        const batch = pending.rows.filter((row,i) => !processed.has(rowId(row,i)) && !failed.has(rowId(row,i)));
+        const batch = pending.rows.filter((row,i) => !processed.has(rowId(row,i)));
         if (!batch.length) return;
-        log.addLog("已识别雨课堂" + kind + "，当前 " + batch.length + " 题。", "primary");
         const config = useConfigStore();
         if (!String(config.queryApis?.[0]?.token || "").trim()) {
-          log.addLog("题目已识别，请先配置题库密钥。", "warning");
+          log.addLog("请先配置题库密钥", "warning");
           lastState = "no-key";
           return;
         }
@@ -20808,72 +20883,97 @@ function createPPZhsQueue(options = {}) {
           if (doc.querySelector(".xuetangx-com-encrypted-font")) await ppYktPrepareFont(doc);
         }
         if (!active()) return;
+        ppLogAnswerBegin(log.addLog, { platform: "ykt", scene: kind, total: batch.length });
         run = createQuestionRun(progress, useQuestionStore(), {
           taskName: kind, type:"答题", isPlaying:true, questionTotal:batch.length, questionIndex:0,
           percent:0, filledCount:0, fillRate:0, detail:"正在处理" + kind
         });
-        let filled = 0, count = 0;
+        let filled = 0, skipped = 0, failed = 0, count = 0, submitKind = "manual";
         for (const row of batch) {
           const index = pending.rows.indexOf(row);
           const current = () => {
             if (!active() || progress.runId !== run.id || !row.doc.defaultView || !rainPracticeVisible(row.item) ||
                 pending.frames.some(frame => !frame.isConnected)) return false;
             const check = sample().rows?.[index];
+            const edit = row.editor;
             return check?.item === row.item && check.key === row.key &&
+              (!edit || (check.editor?.body === edit.body && rainPracticeVisible(edit.frame) &&
+                edit.frame.contentDocument?.body === edit.body && edit.body.isContentEditable)) &&
               row.options.every((el,i) => el === check.options[i] && rainPracticeVisible(el)) &&
               row.fields.every((el,i) => el === check.fields[i] && rainPracticeVisible(el));
           };
           if (!current()) break;
-          const skip = () => readYktParam(PP_KEY.ANSWER, PP_KEY.SKIP_ANSWERED, true) &&
-            (row.options.some(ppYktOptionChosen) || row.fields.some(field => field.value.trim()));
+          const body = row.editor?.body, draft = body?.innerHTML;
+          const skip = () => body?.innerHTML !== draft || (readYktParam(PP_KEY.ANSWER, PP_KEY.SKIP_ANSWERED, true) &&
+            (row.options.some(ppYktOptionChosen) || row.fields.some(field => field.value.trim()) ||
+              (body && (body.textContent.replace(/[\s\u200B\uFEFF]/g,"") || body.querySelector(ppMediaSelector + ",table,iframe")))));
           const question = { workType:"ykt", element:row.item, title:row.title, type:row.type,
             optionsText:row.values, html:rainQuestionHtml(row), refer:location.origin + location.pathname,
             isActive:current };
           const id = rowId(row,index);
-          if (skip()) {
+          const label = Number(row.number.match(/^\d+/)?.[0]) || index + 1;
+          ppLogAnswerQuestion(log.addLog, label, row.title);
+          const alreadyAnswered = skip();
+          const result = alreadyAnswered ? null : await queryAnswer(question).catch(() => null);
+          cached = null;
+          if (!current()) break;
+          if (alreadyAnswered || skip()) {
             question.skipped = true;
+            skipped++;
+            ppLogAnswerSkipped(log.addLog, label);
+          } else if (isReviewFailed(result)) {
+            failed++;
+            question.source = "error";
+            question._reviewFailed = true;
+            question.answer = reviewFailedAnswers(result);
+            ppLogAnswerReviewFailed(log.addLog, result);
           } else {
-            const memoryKey = md5(JSON.stringify([paper,getUidRealtime(),config.queryApis[0].token,row.key,
-              config.platformParams?.ykt?.parts?.find(p=>p.name===PP_KEY.ANSWER)?.params.map(p=>p.value)]));
-            const entry = rainAnswers.get(memoryKey);
-            const result = entry && Date.now() < entry.until ? entry.result : await queryAnswer(question).catch(() => null);
-            cached = null;
-            if (!current()) break;
             const raw = result?.data?.answer;
-            const answers = (Array.isArray(raw) ? raw : [raw]).filter(v => v != null && String(v).trim());
-            if (skip()) {
-              question.skipped = true;
-            } else if (result?.code === 200 && answers.length) {
+            const parts = Array.isArray(raw) ? raw : [raw];
+            const answers = parts.filter(v => v != null && String(v).trim());
+            if (result?.code === 200 && answers.length) {
               const options = row.options.map((el,i) => ({el,text:row.values[i]}));
-              const wrote = await ppYktWriteAnswers(row.item,row.type,answers,options,current,row.fields);
+              const complete = row.type !== "2" || (parts.length === row.fields.length && answers.length === parts.length);
+              const wrote = row.editor ? await writeRainEssay(row.editor,answers,current) :
+                complete && await ppYktWriteAnswers(row.item,row.type,answers,options,current,row.fields);
               if (!current()) break;
               question.answer = answers;
               question.source = result.data.source;
               question._fillFailed = !wrote;
               if (wrote) {
                 filled++;
-                _GM_setValue(lastKey,{path:rainPracticePath(location),until:Date.now()+86400000});
-                if (!entry || entry.result !== result) {
-                  if (rainAnswers.size >= 100) rainAnswers.delete(rainAnswers.keys().next().value);
-                  rainAnswers.set(memoryKey,{result:{code:200,data:{answer:answers,source:"cache"}},until:Date.now()+1800000});
-                }
+                ppLogAnswerFilled(log.addLog, label, result.data);
+              } else {
+                failed++;
+                ppLogAnswerFillFailed(log.addLog, label, "答案未能写入页面");
               }
-              else log.addLog("已取得答案，未确认页面填入，请手动核对。可按 Alt+R 重试。", "warning");
             } else {
+              failed++;
               question.source = "error";
-              log.addLog(kind + (result?.code === 200 ? "题库未返回可用答案" : "查询失败，请检查网络及密钥") + "，按 Alt+R 重试失败题。","warning");
+              const reason = result?.code === 200 || result?.msg === "查询失败" ? undefined : result?.msg;
+              question.answer = [reason || "查询失败"];
+              ppLogAnswerQueryFailed(log.addLog, label, reason);
             }
           }
-          if (question.skipped || (question.answer && !question._fillFailed)) processed.add(id);
-          else failed.add(id);
+          processed.add(id);
           run.addQuestion(question);
           count++;
           run.update({questionIndex:count, filledCount:filled, percent:Math.round(count*100/batch.length),
-            fillRate:Math.round(filled*100/batch.length)});
+            fillRate:computeFillRate(filled,batch.length)});
+          if (kind === "自测" && pending.rows.length === 1 && filled && !question.skipped) {
+            run.update({detail:"正在核对自测提交状态"});
+            submitKind = await submitRainSelfTest(row, current, () => active() && progress.runId === run.id, finishSelfTest);
+            cached = null;
+          }
+          if (path) manualRow = question.skipped || submitKind === "autoOff" ? row : null;
         }
-        if (count && active()) log.addLog(kind + "已处理 " + count + " 题，填入 " + filled + " 题。请核对后手动提交。","info");
+        if (count && active()) {
+          ppLogAnswerSummary(log.addLog, { handled: count, filled, skipped, failed, total: batch.length });
+          if (filled && submitKind) ppLogAnswerSubmitNote(log.addLog, submitKind);
+          run.update({isPlaying:false, detail:"已完成 " + count + " 题"});
+        }
       } finally {
-        if (!scope.closed) run?.update({isPlaying:false,detail:"请核对页面"});
+        if (!scope.closed) run?.update({isPlaying:false});
         run = null;
         busy = false;
       }
@@ -20893,16 +20993,6 @@ function createPPZhsQueue(options = {}) {
       cached = null;
       run?.update({isPlaying:false, detail:"已停止查题"});
     });
-    const retry = e => {
-      if (e.altKey && e.code === "KeyR" && !busy && failed.size && active() && !e.repeat) {
-        failed.clear();
-        cached = null;
-        poll();
-      }
-    };
-    window.addEventListener("keydown",retry);
-    scope.add(()=>window.removeEventListener("keydown",retry));
-    log.addLog("检测到雨课堂" + kind + "，正在等待题目加载。", "info");
     timer = setInterval(poll, 800);
     poll();
   };
@@ -20924,7 +21014,7 @@ function createPPZhsQueue(options = {}) {
 
   const useYktCourseLogic = async () => {
     const logStore = useLogStore();
-    const leftCourse = () => pageScope.closed || rainManual() || onRainPracticePage();
+    const leftCourse = () => pageScope.closed || onRainPracticePage();
     const autoPlay = readYktParam(PP_KEY.VIDEO, "自动播放", true);
     const yktMode = (() => {
       const on = (key) => readYktParam(PP_KEY.MODE, key, false);
@@ -21009,10 +21099,6 @@ function createPPZhsQueue(options = {}) {
 
     const visitedJobs = new Set();
     const deadlineLogged = new Set();
-    const jobKey = (el, index) => JSON.stringify([
-      el.getAttribute("data-leaf-id") || el.getAttribute("data-id") || el.id || (index ?? yktJobs().indexOf(el)),
-      yktJobTag(el), yktJobTitle(el)
-    ]);
     const checkReceipt = async (expected, media) => {
       const status = await waitForLessonReceipt(() => {
         const current = yktJobs().find(el => el.classList.contains("is-active"));
@@ -21033,7 +21119,7 @@ function createPPZhsQueue(options = {}) {
         const tag = yktJobTag(el);
         if (!studyTags.includes(tag) || (tag === "自测" && !selfTestOn())) return false;
         if (restudy) return tag !== "作业";
-        return !yktJobDone(el);
+        return !yktJobDone(el, index);
       };
       for (let i = activeIndex + 1; i < list.length; i += 1) {
         if (usable(list[i], i)) return list[i];
@@ -21186,7 +21272,7 @@ function createPPZhsQueue(options = {}) {
 
       const next = pickNext();
       if (!next) {
-        const rest = yktJobs().filter((el) => !yktJobDone(el));
+        const rest = yktJobs().filter((el,i) => !yktJobDone(el,i));
         if (!rest.length) {
           logStore.addLog("本页任务点已全部完成", "success");
         } else {
@@ -22453,11 +22539,6 @@ function createPPZhsQueue(options = {}) {
         const logic = cxAnswerLogic || matchedRule?.logic;
         if (logic) {
           isShow.value = true;
-          if (platformKey === "ykt" && rainManual()) {
-            ppSetLessonRuntimeActive(false);
-            logStore.addLog("雨课堂已设为手动模式，页面任务不会自动启动。", "info");
-            return;
-          }
           const modeLabel = getCxModeLabel();
           if (modeLabel) logStore.addLog(modeLabel, "info");
           startAfkHeartbeat({ isScriptActive: () => isShow.value });
@@ -22474,7 +22555,7 @@ function createPPZhsQueue(options = {}) {
             }
           };
           const _ppRunLogic = () => {
-            if (platformKey === "ykt" && (rainManual() || onRainPracticePage())) return;
+            if (platformKey === "ykt" && onRainPracticePage()) return;
             if (urlKeyOf(window.location.href) !== urlKeyOf(expectedHref)) {
               ppSetLessonRuntimeActive(false);
               logStore.addLog("页面地址已变化，已跳过本次自动逻辑", "info");
@@ -22523,9 +22604,15 @@ function createPPZhsQueue(options = {}) {
           const route = rainPracticeRoute(location.href);
           const key = route?.path || "";
           if (key === last) return;
+          const previous = last;
           last = key;
           stopRainPractice();
-          if (!route) return;
+          if (!route) {
+            const course = previous.split("/self-test/")[0];
+            if (course !== previous && !onRainPracticePage() &&
+                rainPracticePath(location).startsWith(course + "/")) executeLogicByUrl(location.href);
+            return;
+          }
           isShow.value = true;
           startRainPractice(route.kind, () => rainPracticeRoute(location.href)?.path === key);
         };
