@@ -350,9 +350,6 @@ const LAYOUT_CSS = `@keyframes ppFade{from{opacity:0;transform:translateY(-3px);
 .pp-scale-btn:hover{border-color:#c7d7f5;color:var(--pp-brand);}
 .pp-scale-btn.is-active{border-color:#bcd0f4;background:var(--pp-brand-weak);color:var(--pp-brand);font-weight:600;}
 .pp-scale-note{margin:5px 0 0;font-size:8.5px;color:var(--pp-text-4);line-height:1.4;}
-.pp-row .pp-volume-range{width:104px;height:20px;margin:0;accent-color:var(--pp-brand);cursor:pointer;}
-.pp-row .pp-volume-range:disabled{opacity:.45;cursor:default;}
-.pp-volume-value{flex:none;min-width:30px;text-align:right;font-size:9.5px;color:var(--pp-text-2);font-variant-numeric:tabular-nums;}
 .pp-rec-tips{flex:none;border:1px solid #dbe8ff;border-radius:10px;background:#f5f9ff;padding:9px 10px;display:flex;flex-direction:column;gap:5px;}
 .pp-rec-tips.is-warning{border-color:#f3dfbf;background:#fff9ef;}
 .pp-rec-tip{display:flex;align-items:center;gap:6px;font-size:10px;line-height:1.5;color:#4b5b70;flex-wrap:wrap;}
@@ -3173,7 +3170,7 @@ function migratePreferences(defaults, saved) {
   };
 
   let listeningTarget = null;
-  const listening = vue.reactive({ seconds: 0, volume: 0, muted: false, available: false, due: false });
+  const listening = vue.reactive({ seconds: 0, available: false, due: false });
   const listenClock = createListeningClock();
   const breakKey = "pp.break.minutes";
   const reminderOptions = [0, 15, 30, 45, 60, 90];
@@ -3230,8 +3227,6 @@ function migratePreferences(defaults, saved) {
         line.click();
       }
     }
-    listening.volume = Math.round(media.volume * 100);
-    listening.muted = media.muted;
     if (listening.minutes && !listening.due && listening.seconds - breakFrom >= listening.minutes * 60) {
       listening.due = true;
       useLogStore().addLog(studyPrefs.pause ? "已到休息时间，请点击重新计时后继续播放。" : "已到休息提醒时间，可以暂停片刻。", "warning");
@@ -3239,20 +3234,6 @@ function migratePreferences(defaults, saved) {
     if (listening.due && studyPrefs.pause && !media.paused) media.pause();
   };
   pageScope.add(() => { listeningTarget = null; listenClock(null, 0); });
-  const adjustListening = value => {
-    const media = listeningTarget;
-    if (!media?.isConnected) return;
-    try {
-      if (value == null) media.muted = !media.muted;
-      else {
-        media.volume = Math.max(0, Math.min(1, value / 100));
-        if (value > 0) media.muted = false;
-      }
-      sampleListening(media);
-    } catch {
-      useLogStore().addLog("当前播放器不允许调节音量，请使用播放器的音量控件。", "warning");
-    }
-  };
   const ListeningBar = vue.defineComponent({
     name: "ListeningBar",
     setup() {
@@ -4204,28 +4185,6 @@ function migratePreferences(defaults, saved) {
         ]);
       };
 
-      const renderVolumeRows = () => {
-        const Switch = vue.resolveComponent("el-switch");
-        const unavailable = !listening.available;
-        return [
-          ppRow("视频音量", [
-            vue.h("input", { type: "range", min: 0, max: 100, class: "pp-volume-range", "aria-label": "播放音量",
-              disabled: unavailable, value: listening.volume,
-              onInput: (e) => adjustListening(Number(e.target.value)) }),
-            vue.h("span", { class: "pp-volume-value" }, unavailable ? "--" : listening.volume + "%")
-          ], { off: unavailable, title: "调节当前页面播放器的音量，播放中实时生效",
-            muted: unavailable ? "未检测到播放中的视频" : "" }),
-          ppRow("静音", vue.h(Switch, {
-            modelValue: listening.muted,
-            size: "small",
-            disabled: unavailable,
-            "onUpdate:modelValue": (value) => {
-              if (!!value !== listening.muted) adjustListening();
-            }
-          }), { off: unavailable, title: "静音当前页面播放器" })
-        ];
-      };
-
       const renderIndex = () => vue.h("div", { class: "pp-settings" }, [
         renderWelfareCard(),
         renderTokenCard(),
@@ -4482,7 +4441,6 @@ function migratePreferences(defaults, saved) {
           const row = renderParam(part, param);
           if (row) nodes.push(row);
         });
-        if (part.name === PP_KEY.VIDEO) renderVolumeRows().forEach((row) => nodes.push(row));
         renderHints(part).forEach((hint) => nodes.push(hint));
         return nodes;
       };
@@ -19909,8 +19867,7 @@ function createPPZhsQueue(options = {}) {
     let stallTicks = 0;
     let ticker = null;
     let labelObserver = null;
-    const original = { muted: media.muted, loop: media.loop, rate: Number(media.playbackRate) || 1, defaultRate: Number(media.defaultPlaybackRate) || Number(media.playbackRate) || 1 };
-    let mutedByScript = false;
+    const original = { loop: media.loop, rate: Number(media.playbackRate) || 1, defaultRate: Number(media.defaultPlaybackRate) || Number(media.playbackRate) || 1 };
     const readRate = () => {
       try {
         const raw = typeof opts.getRate === "function" ? opts.getRate() : opts.rate;
@@ -19950,7 +19907,6 @@ function createPPZhsQueue(options = {}) {
       onError = null;
       try {
         if (!media.loop) media.loop = original.loop;
-        if (mutedByScript && media.muted) media.muted = original.muted;
         if (media.__ppRateLocked) {
           try { delete media.playbackRate; } catch (e) {}
           media.__ppRateLocked = false;
@@ -19962,9 +19918,7 @@ function createPPZhsQueue(options = {}) {
     };
     forceMediaRate(media, currentRate);
     try { media.loop = false; } catch (e) {}
-    if (media.paused && !media.muted) {
-      try { media.muted = true; mutedByScript = true; } catch (e) {}
-    }
+    ppMuteOnce(media);
     const verifyRate = () => {
       try {
         const actual = Number(media.playbackRate) || 1;
