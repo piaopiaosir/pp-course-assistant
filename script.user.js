@@ -2,7 +2,7 @@
 // @name         |🥇PP网课小助手|飘飘|
 // @namespace    飘飘
 // @license      MIT
-// @version      4.7.6
+// @version      4.7.7
 // @author       PIAOPIAO
 // @description  (´-ω-`)《题库免费、AI 双校验，这合理吗？》｜超星学习通·知到智慧树·雨课堂｜Claude/ChatGPT/Gemini/DeepSeek等N款AI都支持哦｜视频自动播放倍速+章节任务+作业考试全题型自动答题｜手机平板可用｜
 // @icon         https://cdn.jsdmirror.com/gh/piaopiaosir/pp-course-assistant@main/newicon.png
@@ -972,38 +972,6 @@ function scanRainPractice(root, readType, observe) {
   if (groups.length !== 1) return {state:groups.length ? "ambiguous" : inaccessible ? "cross" : "empty"};
   const rows = groups[0].filter((row,i,arr) => !arr.some(r => r !== row && row.item.contains(r.item)));
   return {state:"ready", rows, frames, signature:JSON.stringify(rows.map(row=>row.key))};
-}
-
-function requiredProgress(text) {
-  const raw = String(text || "").replace(/\s/g, "");
-  if (!raw.includes("必学")) return null;
-  const parts = /^(?:必学[：:]?)?(\d+)[/／](\d+)(?:必学)?$/.exec(raw);
-  if (!parts) return { unknown: true };
-  const done = Number(parts[1]);
-  const total = Number(parts[2]);
-  if (!Number.isSafeInteger(total) || total === 0 || done > total) return { unknown: true };
-  return { done, total };
-}
-
-function inspectRequiredCatalog(doc, unfinished = []) {
-  const selector = ".resource-text, .collapse-info-progress .progress-text";
-  let recognized = 0, pending = 0, unknown = 0, first = null;
-  for (const node of doc.querySelectorAll(selector)) {
-    if (node.querySelector(selector) || node.closest('[hidden],[aria-hidden="true"]') ||
-        node.getClientRects().length === 0) continue;
-    const style = doc.defaultView?.getComputedStyle(node);
-    if (style?.visibility === "hidden" || style?.opacity === "0") continue;
-    const count = requiredProgress(node.textContent);
-    if (!count) continue;
-    if (count.unknown) { unknown++; continue; }
-    recognized++;
-    if (count.done < count.total) {
-      pending++;
-      unfinished.push(node);
-      if (!first) first = node;
-    }
-  }
-  return { recognized, pending, unknown, first };
 }
 
 function createListeningClock() {
@@ -3332,28 +3300,6 @@ function migratePreferences(defaults, saved) {
         const active = part?.params?.find((p) => p.value);
         return active ? active.name : "默认模式";
       });
-      const platform = ppPlatformOf(location.href);
-      let lastRequired;
-      const checkRequired = () => {
-        const items = [];
-        const { recognized, pending, unknown } = inspectRequiredCatalog(document,items);
-        const pos = (items.indexOf(lastRequired)+1)%items.length;
-        const first = lastRequired = items[pos];
-        const note = unknown ? "，另有 " + unknown + " 处格式无法识别" : "";
-        if (!recognized) {
-          logs.addLog("未读到有效的必学进度" + note + "。请展开课程目录后重试。", "warning");
-          return;
-        }
-        logs.addLog("当前可见目录中有 " + recognized + " 组必学进度，" + pending + " 组未完成" +
-          note + (first ? "。已定位到未完成项 " + (pos+1) + "/" + pending + "，再次点击可查看下一项。" : "。") +
-          (document.querySelector('.el-collapse-item:not(.is-active),[aria-expanded=false] .resource-text') ? "折叠项请展开后再检查。" : ""), pending || unknown ? "warning" : "info");
-        if (first) {
-          first.scrollIntoView({ block: "center", inline: "nearest" });
-          if (!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
-            first.animate?.([{ backgroundColor: "#ffdf86" }, { backgroundColor: "transparent" }], 1600);
-          }
-        }
-      };
       const connState = vue.computed(() => {
         if (config.tokenVerified) {
           return { label: "已连接", tone: "ok", dot: "on", title: "Token 验证通过" };
@@ -3427,9 +3373,7 @@ function migratePreferences(defaults, saved) {
         vue.h("div", { class: "pp-statusrow" }, [
           ppChip("服务器 · " + (props.serverConfig.location || "未知"), { icon: "server" }),
           ppChip(connState.value.label, { tone: connState.value.tone, dot: connState.value.dot, title: connState.value.title }),
-          ppChip(modeLabel.value, { icon: "sliders" }),
-          platform === "zhs" ? vue.h("button", { type: "button", class: "pp-rec-config",
-            title: "依次定位可见目录内的未完成必学项", onClick: checkRequired }, "核对必学") : null
+          ppChip(modeLabel.value, { icon: "sliders" })
         ]),
         vue.h(StatusCard),
         vue.h(ListeningBar),
@@ -15701,26 +15645,29 @@ function createPPZhsQueue(options = {}) {
       }
     }
     readStem(questionElement) {
-      const host = questionElement?.querySelector(".subject_describe,.smallStem_describe");
-      if (!host) return {html:"",text:""};
-      const shadow = el => el.shadowRoot || el.__ppShadowRoot || el.__Ivue__?._data?.shadowDom;
-      const nodes = [host,...host.querySelectorAll("*")];
-      const target = nodes.find(shadow);
-      let html = questionElement.getAttribute("data-pp-stem");
-      if (target) {
-        const content = shadow(target).innerHTML;
-        if (target === host) html = content;
-        else {
-          const clone = host.cloneNode(true);
-          clone.querySelectorAll("*")[nodes.indexOf(target)-1].innerHTML = content;
-          html = clone.innerHTML;
-        }
-      } else if (!html) html = host.innerHTML;
-      const t = document.createElement("template");
-      t.innerHTML = html || "";
-      t.content.querySelectorAll("style,script").forEach(n => n.remove());
-      const text = t.content.textContent.trim() || (t.content.querySelector(ppMediaSelector) ? "[图片题干]" : "");
-      return {html:text ? html : "",text};
+      let bridged = "";
+      try {
+        bridged = questionElement && questionElement.getAttribute ? questionElement.getAttribute("data-pp-stem") || "" : "";
+      } catch (e) {}
+      if (bridged) {
+        let text = this.stripTags(bridged.replace(/<img\b[^>]*>/gi, "")).trim();
+        if (!text && /<img\b/i.test(bridged)) text = "[图片题干]";
+        return { html: bridged, text };
+      }
+      const stemNode = questionElement == null ? void 0 : questionElement.querySelector(".subject_describe div, .smallStem_describe p, .subject_describe, .smallStem_describe");
+      const stemVm = stemNode == null ? void 0 : stemNode.__Ivue__;
+      let stemShadow = stemVm == null ? void 0 : stemVm._data?.shadowDom;
+      if (!stemShadow && stemNode && stemNode.__ppShadowRoot) {
+        stemShadow = stemNode.__ppShadowRoot;
+      }
+      const html = stemShadow ? String(stemShadow.innerHTML || "") : "";
+      let text = stemShadow
+        ? String(stemShadow.textContent || "").trim()
+        : String((stemNode == null ? void 0 : stemNode.textContent) || "").trim();
+      if (!text && /<img\b/i.test(html)) {
+        text = "[图片题干]";
+      }
+      return { html, text };
     }
     describeStemState(questionElement) {
       try {
@@ -15831,8 +15778,27 @@ function createPPZhsQueue(options = {}) {
     }
   }
 
+  const ppfxGuardTrustTimers = () => {
+    const ppfxNativeInterval = _unsafeWindow.setInterval;
+    const ppfxNativeTimeout = _unsafeWindow.setTimeout;
+    const ppfxFromTrustCheck = () => {
+      try {
+        return String(new Error().stack || "").indexOf("checkoutNotTrustScript") !== -1;
+      } catch (error) {
+        return false;
+      }
+    };
+    _unsafeWindow.setInterval = function(...args) {
+      return ppfxFromTrustCheck() ? -1 : ppfxNativeInterval.apply(this, args);
+    };
+    _unsafeWindow.setTimeout = function(...args) {
+      return ppfxFromTrustCheck() ? -1 : ppfxNativeTimeout.apply(this, args);
+    };
+  };
+
   const useZhsAnswerLogic = async (isActive) => {
     if (!isActive()) return;
+    ppfxGuardTrustTimers();
     const logStore = useLogStore();
     if (!zhStudyTuning().answerOn) {
       ppSetLessonRuntimeActive(false);
@@ -23580,92 +23546,147 @@ function createPPZhsQueue(options = {}) {
     if (window.__ppZhsBridge) return;
     window.__ppZhsBridge = true;
 
-    // 待更新队列只存活到下一个微任务。长期关系由题目节点自身的生命周期决定。
-    var watched = new WeakMap();
-    var pending = new Set();
-    var scheduled = false;
-    var subject = ".examPaper_subject";
-    var scopeSelector = ".subject_describe,.smallStem_describe";
-    function readRoot(scope) {
-      if (!scope) return null;
-      var walker = document.createTreeWalker(scope, 1);
-      for (var el = scope; el; el = walker.nextNode()) {
-        if (el.shadowRoot || el.__ppShadowRoot) return el.shadowRoot || el.__ppShadowRoot;
-        var vm = el.__Ivue__;
-        var root = vm && vm._data && vm._data.shadowDom;
-        if (root && root.innerHTML) return root;
-      }
-      return null;
-    }
-    function refresh(q) {
-      var scope = q.isConnected && q.matches(subject) &&
-        (q.querySelector(".subject_describe") || q.querySelector(".smallStem_describe"));
-      var root = readRoot(scope);
-      var prev = watched.get(q);
-      if (prev && prev.root !== root) {
-        prev.observer.disconnect();
-        watched.delete(q);
-      }
-      if (!root) { q.removeAttribute?.("data-pp-stem"); return; }
-      function sync() {
-        if (!q.isConnected) return;
-        var html = root.innerHTML;
-        if (!html) q.removeAttribute?.("data-pp-stem");
-        else if (q.getAttribute("data-pp-stem") !== html) q.setAttribute("data-pp-stem", html);
-      }
-      if ((!prev || prev.root !== root) && root.nodeType && typeof MutationObserver === "function") {
-        var observer = new MutationObserver(sync);
-        observer.observe(root, {childList: true, subtree: true, attributes: true, characterData: true});
-        watched.set(q, {root: root, observer: observer});
-      }
-      sync();
-    }
-    function schedule(q) {
-      if (q) pending.add(q);
-      if (scheduled) return;
-      scheduled = true;
-      Promise.resolve().then(function () {
-        scheduled = false;
-        var batch = pending;
-        pending = new Set();
-        batch.forEach(function (item) {
-          try { refresh(item); } catch (e) {}
-        });
-      });
-    }
-    function notifyHost(el) {
-      var q = el && el.closest && el.closest(subject);
-      if (q) schedule(q);
-    }
-    function collectSubjects(node) {
-      if (node.nodeType === 1 && node.matches(subject)) schedule(node, true);
-      if (node.firstElementChild) node.querySelectorAll(subject).forEach(function (q) { schedule(q, true); });
-    }
-    function watchQuestions() {
-      collectSubjects(document);
-    if (typeof MutationObserver !== "function") return;
-      var observer = new MutationObserver(function (changes) {
-        changes.forEach(function (change) {
-          var el = change.target;
-          if (change.type === "attributes") {
-            if (change.attributeName === "data-pp-stem") {
-              if (!el.getAttribute("data-pp-stem") && el.matches(subject)) schedule(el, true);
-              return;
-            }
-            var before = (change.oldValue || "").split(/\\s+/);
-            if (el.matches(subject) !== (before.indexOf("examPaper_subject") !== -1)) schedule(el, true);
-            if (el.matches(scopeSelector) || before.indexOf("subject_describe") !== -1 ||
-                before.indexOf("smallStem_describe") !== -1) notifyHost(el);
-            return;
+    try {
+      var originCall = Function.prototype.call;
+      Function.prototype.call = function () {
+        var args = arguments;
+        var result = originCall.apply(this, args);
+        try {
+          var mod = args[0];
+          var exp = args[1];
+          if (mod && mod.a && mod.a.version === "2.5.0" && exp && exp.exports && exp.exports.a &&
+              typeof exp.exports.a.install === "function" && !exp.exports.a.__ppWrapped) {
+            var install = exp.exports.a.install;
+            exp.exports.a.install = function () {
+              var a = arguments;
+              try {
+                a[0].mixin({
+                  mounted: function () {
+                    try { this.$el.__Ivue__ = this; } catch (e) {}
+                  }
+                });
+              } catch (e) {}
+              return install.apply(this, a);
+            };
+            exp.exports.a.__ppWrapped = true;
           }
-          if (el.nodeType === 1) notifyHost(el);
-          change.addedNodes.forEach(collectSubjects);
-          change.removedNodes.forEach(collectSubjects);
-        });
+        } catch (e) {}
+        return result;
+      };
+    } catch (e) {}
+
+    var roots = (window.__ppShadowRoots = []);
+    var wrapAttach = function (holder) {
+      try {
+        if (!holder || typeof holder.AttachShadow !== "function" || holder.__ppWrapped) return holder;
+        var orig = holder.AttachShadow;
+        holder.AttachShadow = function (init) {
+          var root = orig.apply(this, arguments);
+          try {
+            roots.push({ host: this, root: root });
+            this.__ppShadowRoot = root;
+          } catch (e) {}
+          return root;
+        };
+        holder.__ppWrapped = true;
+      } catch (e) {}
+      return holder;
+    };
+    try {
+      var cur = window.originFunction;
+      cur = wrapAttach(cur);
+      Object.defineProperty(window, "originFunction", {
+        configurable: true,
+        get: function () { return cur; },
+        set: function (v) { cur = wrapAttach(v); }
       });
-      observer.observe(document, {subtree: true, childList: true, attributes: true, attributeOldValue: true, attributeFilter: ["class", "data-pp-stem"]});
-    }
-    watchQuestions();
+    } catch (e) {}
+    try { wrapAttach(window.originFunction); } catch (e) {}
+    try {
+      var proto = Element.prototype;
+      var protoAttach = proto.attachShadow;
+      proto.attachShadow = function () {
+        var root = protoAttach.apply(this, arguments);
+        try { roots.push({ host: this, root: root }); this.__ppShadowRoot = root; } catch (e) {}
+        return root;
+      };
+    } catch (e) {}
+
+    setInterval(function () {
+      try {
+        var qs = document.querySelectorAll(".examPaper_subject");
+        for (var i = 0; i < qs.length; i++) {
+          var q = qs[i];
+          var scope = q.querySelector(".subject_describe") || q.querySelector(".smallStem_describe");
+          var sd = null;
+          if (scope) {
+            var all = [scope].concat([].slice.call(scope.querySelectorAll("*")));
+            for (var j = 0; j < all.length; j++) {
+              var el = all[j];
+              if (el.__ppShadowRoot) { sd = el.__ppShadowRoot; break; }
+              var vm = el.__Ivue__;
+              var vmSd = vm && vm._data && vm._data.shadowDom;
+              if (vmSd && vmSd.innerHTML) { sd = vmSd; break; }
+            }
+          }
+          if (!sd || !sd.innerHTML) continue;
+          var html = sd.innerHTML;
+          if (q.getAttribute("data-pp-stem") !== html) q.setAttribute("data-pp-stem", html);
+        }
+      } catch (e) {}
+    }, 400);
+
+    var apiStems = null;
+    var pickApiStems = function (payload) {
+      try {
+        var rt = payload && (payload.rt || (payload.data && payload.data.rt));
+        var base = rt && rt.examBase;
+        var parts = base && base.workExamParts;
+        if (!parts || !parts.length) return null;
+        var out = [];
+        for (var pi = 0; pi < parts.length; pi++) {
+          var dtos = parts[pi] && parts[pi].questionDtos;
+          if (!dtos || !dtos.length) continue;
+          for (var di = 0; di < dtos.length; di++) {
+            var dto = dtos[di] || {};
+            var name = dto.name || dto.questionName || dto.question || "";
+            out.push(String(name).trim());
+          }
+        }
+        for (var k = 0; k < out.length; k++) { if (out[k]) return out; }
+        return null;
+      } catch (e) { return null; }
+    };
+    var onStemApiLoad = function (xhr) {
+      try {
+        if (xhr.status !== 200) return;
+        var url = String(xhr.responseURL || "");
+        if (url.indexOf("doHomework") < 0 && url.indexOf("doExam") < 0) return;
+        var text = typeof xhr.response === "string" ? xhr.response : xhr.responseText;
+        if (!text) return;
+        var stems = pickApiStems(JSON.parse(text));
+        if (stems) apiStems = stems;
+      } catch (e) {}
+    };
+    try {
+      var origXhrSend = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.send = function () {
+        try { this.addEventListener("load", function () { onStemApiLoad(this); }); } catch (e) {}
+        return origXhrSend.apply(this, arguments);
+      };
+    } catch (e) {}
+    setInterval(function () {
+      try {
+        if (!apiStems) return;
+        var qs = document.querySelectorAll(".examPaper_subject");
+        if (!qs.length || qs.length !== apiStems.length) return;
+        for (var i = 0; i < qs.length; i++) {
+          if (qs[i].getAttribute("data-pp-stem")) continue;
+          if (!apiStems[i]) continue;
+          qs[i].setAttribute("data-pp-stem", apiStems[i]);
+        }
+      } catch (e) {}
+    }, 600);
   })();`;
   const installZhsPageBridge = () => {
     try {
@@ -23714,6 +23735,7 @@ function createPPZhsQueue(options = {}) {
   }
 
   if (pageHost === "zhihuishu.com" || pageHost.endsWith(".zhihuishu.com")) {
+    ppfxGuardTrustTimers();
     installZhsPageBridge();
   }
 
