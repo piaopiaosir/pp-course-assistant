@@ -2,7 +2,7 @@
 // @name         |🥇PP网课小助手|飘飘|
 // @namespace    飘飘
 // @license      MIT
-// @version      4.7.7
+// @version      4.7.8
 // @author       PIAOPIAO
 // @description  (´-ω-`)《题库免费、AI 双校验，这合理吗？》｜超星学习通·知到智慧树·雨课堂｜Claude/ChatGPT/Gemini/DeepSeek等N款AI都支持哦｜视频自动播放倍速+章节任务+作业考试全题型自动答题｜手机平板可用｜
 // @icon         https://cdn.jsdmirror.com/gh/piaopiaosir/pp-course-assistant@main/newicon.png
@@ -350,6 +350,11 @@ const LAYOUT_CSS = `@keyframes ppFade{from{opacity:0;transform:translateY(-3px);
 .pp-scale-btn:hover{border-color:#c7d7f5;color:var(--pp-brand);}
 .pp-scale-btn.is-active{border-color:#bcd0f4;background:var(--pp-brand-weak);color:var(--pp-brand);font-weight:600;}
 .pp-scale-note{margin:5px 0 0;font-size:8.5px;color:var(--pp-text-4);line-height:1.4;}
+.pp-volume-row{display:flex;align-items:center;gap:6px;margin-top:7px;}
+.pp-volume-row input[type=range]{flex:1;min-width:0;accent-color:var(--pp-brand);cursor:pointer;}
+.pp-volume-mute{flex:none;height:24px;padding:0 9px;border:1px solid var(--pp-line);border-radius:6px;background:#fff;color:var(--pp-brand);font-size:9.5px;cursor:pointer;}
+.pp-volume-mute:disabled,.pp-volume-row input:disabled{opacity:.45;cursor:default;}
+.pp-volume-value{flex:none;min-width:30px;text-align:right;font-size:9.5px;color:var(--pp-text-2);font-variant-numeric:tabular-nums;}
 .pp-rec-tips{flex:none;border:1px solid #dbe8ff;border-radius:10px;background:#f5f9ff;padding:9px 10px;display:flex;flex-direction:column;gap:5px;}
 .pp-rec-tips.is-warning{border-color:#f3dfbf;background:#fff9ef;}
 .pp-rec-tip{display:flex;align-items:center;gap:6px;font-size:10px;line-height:1.5;color:#4b5b70;flex-wrap:wrap;}
@@ -1246,6 +1251,7 @@ function migratePreferences(defaults, saved) {
   };
 
   const PP_HIKE_STUDY_ORIGIN = "https://hike-teaching-center.polymas.com";
+  const ppIsHikeHost = (url) => { try { return new URL(url).hostname.toLowerCase() === "hike-teaching-center.polymas.com"; } catch (e) { return false; } };
 
   const PP_NORMAL_REVIEW_KEY = "pp_normal_ai_review";
   const ppNormalReviewEnabled = () => {
@@ -1498,6 +1504,110 @@ function migratePreferences(defaults, saved) {
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
 
+
+  const _ppInstallClipboardUnlock = () => {
+    const EVENTS = ["contextmenu", "selectstart", "copy", "cut", "paste"];
+    const installed = new WeakSet();
+    const rewriteCipherCopy = (event) => {
+      try {
+        if (!event || event.type !== "copy") return;
+        const target = event.target;
+        const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+        if (path.some((node) => node && node.id === "chaoxing-helper-root")) return;
+        if (target && target.nodeType === 1 && target.closest("input,textarea,[contenteditable='true']")) return;
+        const doc = (target && target.ownerDocument) || document;
+        const selection = doc.getSelection ? doc.getSelection() : null;
+        const text = selection ? String(selection) : "";
+        if (!text) return;
+        const lib = ppGetFontDecrypt();
+        if (!lib || typeof lib.decodeText !== "function") return;
+        const decoded = lib.decodeText(text, doc);
+        if (decoded !== text && event.clipboardData) {
+          event.clipboardData.setData("text/plain", decoded);
+          event.preventDefault();
+        }
+      } catch (e) {}
+    };
+    const stopPageHandler = (event) => {
+      let editable = false;
+      try {
+        const target = event.target;
+        const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+        if (path.some((node) => node && node.id === "chaoxing-helper-root")) return;
+        editable = !!(target && target.nodeType === 1 && target.closest("input,textarea,[contenteditable],[role=textbox]"));
+      } catch (e) {}
+      rewriteCipherCopy(event);
+      if (editable) return;
+      try { event.stopImmediatePropagation(); } catch (e) {}
+    };
+    const installDoc = (doc) => {
+      if (!doc || installed.has(doc)) return;
+      try {
+        installed.add(doc);
+        const styleId = "pp-unlock-clipboard-style";
+        if (!doc.getElementById(styleId)) {
+          const style = doc.createElement("style");
+          style.id = styleId;
+          style.textContent = "html,body,body *{-webkit-user-select:text!important;-moz-user-select:text!important;user-select:text!important;}";
+          (doc.head || doc.documentElement).appendChild(style);
+        }
+        const win = doc.defaultView;
+        if (win) {
+          EVENTS.forEach((type) => win.addEventListener(type, stopPageHandler, true));
+        }
+        EVENTS.forEach((type) => doc.addEventListener(type, stopPageHandler, true));
+        const nativeGetSelection = doc.getSelection;
+        if (typeof nativeGetSelection === "function" && !doc.__ppSelectionUnlocked) {
+          doc.__ppSelectionUnlocked = true;
+          doc.getSelection = function () {
+            const selection = nativeGetSelection.call(doc);
+            if (!selection) return selection;
+            try {
+              return new Proxy(selection, {
+                get(target, prop) {
+                  if (prop === "removeAllRanges") return function () {};
+                  const value = target[prop];
+                  return typeof value === "function" ? value.bind(target) : value;
+                }
+              });
+            } catch (e) {
+              return selection;
+            }
+          };
+        }
+        try {
+          doc.querySelectorAll("iframe").forEach((frame) => {
+            try {
+              if (frame.contentDocument) installDoc(frame.contentDocument);
+            } catch (e) {}
+          });
+        } catch (e) {}
+      } catch (e) {}
+    };
+    const scanDoc = (doc, depth) => {
+      if (!doc || depth > 6) return;
+      installDoc(doc);
+      let frames = [];
+      try {
+        frames = Array.from(doc.querySelectorAll("iframe"));
+      } catch (e) {
+        return;
+      }
+      frames.forEach((frame) => {
+        try {
+          if (frame.contentDocument) scanDoc(frame.contentDocument, depth + 1);
+        } catch (e) {}
+      });
+    };
+    const scan = () => {
+      try {
+        scanDoc((_unsafeWindow && _unsafeWindow.document) || document, 0);
+      } catch (e) {}
+    };
+    scan();
+    setInterval(scan, 2000);
+  };
+  _ppInstallClipboardUnlock();
 
   const _PP_LOADING_WINDOW = (() => {
     let el = null;
@@ -3153,11 +3263,6 @@ function migratePreferences(defaults, saved) {
         class: "pp-listen", "aria-label": "本页播放控制"
       }, [
         vue.h("time", { title: "当前页面累计播放时间，刷新清零" }, "本页 " + ppFormatTime(s.seconds)),
-        s.available ? vue.h("button", { type: "button", onClick: () => adjustListening() },
-          s.muted ? "取消静音" : "静音") : null,
-        s.available ? vue.h("input", { type: "range", min: 0, max: 100, "aria-label": "播放音量",
-          value: s.volume, onInput: e => adjustListening(Number(e.target.value)) }) : null,
-        s.available ? vue.h("span", null, s.volume + "%") : null,
         vue.h("select", { "aria-label": "休息提醒", value: s.minutes,
           onChange: e => {
             s.minutes = Number(e.target.value);
@@ -4101,6 +4206,21 @@ function migratePreferences(defaults, saved) {
         ]);
       };
 
+      const renderVolumeCard = () => vue.h("div", { class: "pp-scale-card pp-volume-card" }, [
+        vue.h("div", { class: "pp-scale-head" }, [
+          vue.h("b", null, "视频音量"),
+          vue.h("span", null, listening.available ? "本页播放器" : "未检测到播放中的视频")
+        ]),
+        vue.h("div", { class: "pp-volume-row" }, [
+          vue.h("button", { type: "button", class: "pp-volume-mute", disabled: !listening.available,
+            onClick: () => adjustListening() }, listening.muted ? "取消静音" : "静音"),
+          vue.h("input", { type: "range", min: 0, max: 100, "aria-label": "播放音量", disabled: !listening.available,
+            value: listening.volume, onInput: (e) => adjustListening(Number(e.target.value)) }),
+          vue.h("span", { class: "pp-volume-value" }, listening.available ? listening.volume + "%" : "--")
+        ]),
+        vue.h("p", { class: "pp-scale-note" }, "调节当前页面播放器的音量与静音，播放中实时生效")
+      ]);
+
       const renderIndex = () => vue.h("div", { class: "pp-settings" }, [
         renderWelfareCard(),
         renderTokenCard(),
@@ -4119,6 +4239,7 @@ function migratePreferences(defaults, saved) {
           )),
           vue.h("p", { class: "pp-scale-note" }, "放大面板、字体与间距，小屏会自动限制高度")
         ]),
+        renderVolumeCard(),
         vue.h("div", { class: "pp-list-head" }, [
           vue.h("b", null, "功能设置"),
           vue.h("span", null, "更改后刷新页面生效")
@@ -7158,16 +7279,25 @@ function migratePreferences(defaults, saved) {
     }
   };
   const ppGetFontDecrypt = () => window.FontDecrypt || (typeof unsafeWindow !== "undefined" && unsafeWindow.FontDecrypt);
-  if (typeof GM_getResourceText === "function" && !ppGetFontDecrypt()) {
-    for (const key of ["fontDecryptLib", "fontDecryptLibGh"]) {
-      try {
-        const code = GM_getResourceText(key);
-        if (!code?.includes("// @name         font-decrypt") || !code.includes("root.FontDecrypt")) continue;
-        (0, eval)(code);
-        if (ppGetFontDecrypt()) break;
-      } catch {}
+  let _ppFontDecryptLastTry = 0;
+  const ppInitFontDecryptFromResource = (force) => {
+    if (ppGetFontDecrypt()) return true;
+    const now = Date.now();
+    if (!force && now - _ppFontDecryptLastTry < 1000) return false;
+    _ppFontDecryptLastTry = now;
+    if (typeof GM_getResourceText === "function") {
+      for (const key of ["fontDecryptLib", "fontDecryptLibGh"]) {
+        try {
+          const code = GM_getResourceText(key);
+          if (!code?.includes("// @name         font-decrypt") || !code.includes("root.FontDecrypt")) continue;
+          (0, eval)(code);
+          if (ppGetFontDecrypt()) return true;
+        } catch {}
+      }
     }
-  }
+    return !!ppGetFontDecrypt();
+  };
+  ppInitFontDecryptFromResource();
   const ppFontDecryptAvailable = () => {
     const lib = ppGetFontDecrypt();
     return !!(lib && typeof lib.cxDecode === "function" && typeof lib.yktPrepare === "function");
@@ -7248,7 +7378,11 @@ function migratePreferences(defaults, saved) {
       _ppFontDecryptState.stats = ppFontDecryptDocStats(doc);
       _ppFontDecryptState.at = Date.now();
     };
-    const lib = ppGetFontDecrypt();
+    let lib = ppGetFontDecrypt();
+    if (!lib || typeof lib.cxDecode !== "function") {
+      ppInitFontDecryptFromResource(true);
+      lib = ppGetFontDecrypt();
+    }
     if (!lib || typeof lib.cxDecode !== "function") {
       remember("no-lib");
       if (hasCipherText(doc)) {
@@ -16128,6 +16262,169 @@ function createPPZhsQueue(options = {}) {
     }
   };
 
+  const ZH_PAPER_API_TAGS = ["getExamSheetInfo", "getExamQuestionInfo"];
+  const ZH_PAPER_CACHE_KEY = "__ppZhPaperCache";
+  const ZH_PAPER_CACHE_LIMIT = 24;
+  const ZH_PAPER_TYPE_CODES = { 1: "0", 2: "1", 3: "3", 4: "2", 5: "4", 14: "3" };
+
+  const ppZhPaperCache = () => {
+    const win = _unsafeWindow || window;
+    let cache = null;
+    try { cache = win[ZH_PAPER_CACHE_KEY]; } catch (e) { cache = null; }
+    if (!cache || typeof cache !== "object") cache = {};
+    if (!Array.isArray(cache.questions)) cache.questions = [];
+    if (!(Number(cache.sheetTotal) > 0)) cache.sheetTotal = 0;
+    try { win[ZH_PAPER_CACHE_KEY] = cache; } catch (e) {}
+    return cache;
+  };
+
+  const ppZhApiText = (value) => String(value == null ? "" : value).replace(/\s+/g, " ").trim();
+
+  const ppZhApiKey = (value) => ppZhApiText(value)
+    .replace(/[\s，。！？；：、（）【】《》〈〉「」『』,.:;!?'"()[\]<>·…—-]/g, "")
+    .toLowerCase();
+
+  const ppZhSheetTotalOf = (payload) => {
+    if (!payload || typeof payload !== "object") return 0;
+    const direct = Number(payload.questionCount);
+    if (direct > 0) return direct;
+    const parts = Array.isArray(payload.partSheetVos) ? payload.partSheetVos : [];
+    let sum = 0;
+    parts.forEach((part) => {
+      if (!part || typeof part !== "object") return;
+      const list = Array.isArray(part.questionSheetVos) ? part.questionSheetVos : [];
+      if (list.length) {
+        sum += list.length;
+        return;
+      }
+      const count = Number(part.questionCount);
+      if (count > 0) sum += count;
+    });
+    return sum;
+  };
+
+  const ppZhApiOptionsOf = (payload) => {
+    if (!payload || typeof payload !== "object") return [];
+    const list = payload.optionVos || payload.questionOptions || payload.optionList || payload.options;
+    if (!Array.isArray(list)) return [];
+    return list
+      .slice()
+      .sort((a, b) => (Number(a && a.sort) || 0) - (Number(b && b.sort) || 0))
+      .map((item) => {
+        if (item == null) return "";
+        if (typeof item === "string") return ppZhApiText(item).replace(/^[A-Za-z][.、．)）]\s*/, "");
+        const body = item.content || item.option || item.optionContent || item.text || item.name || "";
+        return ppZhApiText(body).replace(/^[A-Za-z][.、．)）]\s*/, "");
+      })
+      .filter(Boolean);
+  };
+
+  const ppZhApiTypeCodeOf = (info) => {
+    if (!info) return "";
+    const byName = ppTypeCodeOf(info.typeName || "");
+    if (byName && byName !== "999") return byName;
+    const code = ZH_PAPER_TYPE_CODES[String(info.typeCode == null ? "" : info.typeCode)];
+    return code || "";
+  };
+
+  const ppZhTakePaperPayload = (address, text) => {
+    if (!text) return;
+    let raw = null;
+    try { raw = typeof text === "string" ? JSON.parse(text) : text; } catch (e) { return; }
+    if (!raw || typeof raw !== "object") return;
+    const payload = raw.data && typeof raw.data === "object" ? raw.data : raw;
+    if (!payload || typeof payload !== "object") return;
+    const url = String(address == null ? "" : address);
+    const cache = ppZhPaperCache();
+    if (url.indexOf("getExamSheetInfo") >= 0) {
+      const total = ppZhSheetTotalOf(payload);
+      if (total > 0) cache.sheetTotal = total;
+      return;
+    }
+    if (url.indexOf("getExamQuestionInfo") < 0) return;
+    const stem = ppZhApiText(payload.content || payload.questionContent || payload.stem || "");
+    const options = ppZhApiOptionsOf(payload);
+    if (!stem && !options.length) return;
+    const info = {
+      stem,
+      typeName: ppZhApiText(payload.questionTypeName || payload.questionTypeStr || ""),
+      typeCode: payload.questionType,
+      options
+    };
+    const key = ppZhApiKey(stem);
+    cache.questions = cache.questions.filter((item) => ppZhApiKey(item && item.stem) !== key);
+    cache.questions.push(info);
+    if (cache.questions.length > ZH_PAPER_CACHE_LIMIT) {
+      cache.questions.splice(0, cache.questions.length - ZH_PAPER_CACHE_LIMIT);
+    }
+  };
+
+  const installZhPaperProbe = () => {
+    const win = _unsafeWindow || window;
+    if (!win || win.__ppZhPaperProbe) return;
+    try { win.__ppZhPaperProbe = true; } catch (e) { return; }
+    ppZhPaperCache();
+    const wanted = (address) => {
+      const text = String(address == null ? "" : address);
+      return ZH_PAPER_API_TAGS.some((tag) => text.indexOf(tag) >= 0);
+    };
+    try {
+      const nativeFetch = win.fetch;
+      if (typeof nativeFetch === "function") {
+        win.fetch = function (...args) {
+          const pending = nativeFetch.apply(this, args);
+          try {
+            const input = args[0];
+            const address = input && typeof input === "object" ? input.url || "" : input;
+            if (wanted(address) && pending && typeof pending.then === "function") {
+              pending
+                .then((response) => {
+                  try { return response.clone().text(); } catch (e) { return ""; }
+                })
+                .then((text) => ppZhTakePaperPayload(address, text))
+                .catch(() => {});
+            }
+          } catch (e) {}
+          return pending;
+        };
+      }
+    } catch (e) {}
+    try {
+      const NativeXhr = win.XMLHttpRequest;
+      if (typeof NativeXhr === "function" && !NativeXhr.__ppZhPaperProbe) {
+        NativeXhr.__ppZhPaperProbe = true;
+        const nativeSend = NativeXhr.prototype.send;
+        NativeXhr.prototype.send = function (...args) {
+          try {
+            this.addEventListener("load", function () {
+              try {
+                const address = String(this.responseURL || "");
+                if (wanted(address)) ppZhTakePaperPayload(address, this.responseText);
+              } catch (e) {}
+            });
+          } catch (e) {}
+          return nativeSend.apply(this, args);
+        };
+      }
+    } catch (e) {}
+  };
+
+  const ppZhPaperInfoOf = (stem) => {
+    const key = ppZhApiKey(stem);
+    if (!key) return null;
+    const cache = ppZhPaperCache();
+    for (let i = cache.questions.length - 1; i >= 0; i -= 1) {
+      const item = cache.questions[i];
+      if (item && ppZhApiKey(item.stem) === key) return item;
+    }
+    return null;
+  };
+
+  const ppZhPaperTotal = () => {
+    const total = Number(ppZhPaperCache().sheetTotal);
+    return total > 0 ? total : 0;
+  };
+
   const zhPaperClean = (value) => String(value == null ? "" : value).replace(/\s+/g, " ").trim();
 
   const zhPaperTextOf = (scope, selectors) => {
@@ -16645,8 +16942,11 @@ function createPPZhsQueue(options = {}) {
     const runUrl = window.location.href;
     const isActive = () => window.location.href === runUrl && !ppIsZhsReadOnlyPage(runUrl);
     if (!isActive() || window.__ppZhPaperBusy) return;
+    installZhPaperProbe();
     let profile = null;
     let stemWaits = 0;
+    let currentInfo = null;
+    let domOptionCount = 0;
 
     const matchProfile = () => ZH_PAPER_PROFILES.find((item) => item.roots.some((selector) => {
       try { return Boolean(document.querySelector(selector)); } catch (e) { return false; }
@@ -16675,6 +16975,13 @@ function createPPZhsQueue(options = {}) {
 
     const scopeOf = (root) => (profile && profile.scope ? profile.scope(root) : root);
 
+    const rememberApi = (root) => {
+      const scope = scopeOf(root);
+      const stem = profile && scope ? profile.stem(scope) : "";
+      currentInfo = ppZhPaperInfoOf(stem);
+      return currentInfo;
+    };
+
     if (!isActive()) return;
     await zhAnswerFlow({
       busyKey: "__ppZhPaperBusy",
@@ -16684,6 +16991,8 @@ function createPPZhsQueue(options = {}) {
       detectLog: () => `检测到智慧树答题页面（${profile ? profile.name : "通用"}）`,
       scene: profile && /考试/.test(profile.name) ? "考试" : profile && /作业/.test(profile.name) ? "作业" : "答题",
       total: () => {
+        const byApi = ppZhPaperTotal();
+        if (byApi > 0) return byApi;
         const byHeader = ppZhH5Total();
         if (byHeader > 0) return byHeader;
         const numbers = zhPaperCardNumbers();
@@ -16705,16 +17014,26 @@ function createPPZhsQueue(options = {}) {
       stemRetryMs: 200,
       onStepReady: ({ root }) => {
         stemWaits = 0;
+        rememberApi(root);
       },
       getOptions: (root, typeCode) => {
+        rememberApi(root);
         const scope = scopeOf(root);
         const nodes = profile && scope ? profile.optionNodes(scope, typeCode) : [];
+        domOptionCount = nodes.length;
         return nodes;
       },
       getOptionText: (node, index) => {
+        if (currentInfo && currentInfo.options.length && currentInfo.options.length === domOptionCount) {
+          const text = currentInfo.options[index];
+          if (text) return text;
+        }
         return profile ? profile.optionText(node) : zhPaperClean((node || {}).textContent || "");
       },
       getTypeCode: (root) => {
+        rememberApi(root);
+        const byApi = ppZhApiTypeCodeOf(currentInfo);
+        if (byApi) return byApi;
         const scope = scopeOf(root);
         return profile && scope ? profile.typeCode(scope) : "999";
       },
@@ -18536,6 +18855,143 @@ function createPPZhsQueue(options = {}) {
     return match ? decodeURIComponent(match[1]) : "";
   };
 
+  const HIKE_PAPER_API = {
+    homework: "/student-homework/homeworkStudentExam/queryExamInfo",
+    training: "/question-training/api/student/practiceQuestions/exercise"
+  };
+  const HIKE_PLATFORM_TYPE_CODES = { 1: "0", 2: "1", 3: "2", 15: "2", 14: "3", 4: "4" };
+
+  const hikeHtmlText = (html) => {
+    try {
+      const tpl = document.createElement("template");
+      tpl.innerHTML = String(html == null ? "" : html);
+      return String(tpl.content.textContent || "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
+    } catch (e) {
+      return String(html == null ? "" : html);
+    }
+  };
+
+  const hikePostJson = async (path, body) => {
+    const token = hikeCookieOf("ai-poly");
+    if (!token) throw new Error("未读取到平台登录信息，请刷新页面后重试");
+    const res = await fetch("https://cloudapi.polymas.com" + path, {
+      method: "POST",
+      headers: {
+        Accept: "application/json, text/plain, */*",
+        "Content-Type": "application/json; charset=utf-8",
+        Authorization: token
+      },
+      body: JSON.stringify(body),
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      redirect: "error"
+    });
+    if (!res.ok) throw new Error(`题目接口返回异常（HTTP ${res.status}）`);
+    const json = await res.json();
+    if (!json || Number(json.code) !== 200 || !json.data || typeof json.data !== "object") {
+      throw new Error((json && json.msg) || "题目接口返回数据格式不正确");
+    }
+    return json.data;
+  };
+
+  const hikePaperQuestions = (groupList, answerList) => {
+    const answers = new Map();
+    (Array.isArray(answerList) ? answerList : []).forEach((item) => {
+      if (item && typeof item === "object") answers.set(String(item.questionId == null ? "" : item.questionId), String(item.answer == null ? "" : item.answer));
+    });
+    const questions = [];
+    (Array.isArray(groupList) ? groupList : []).forEach((group) => {
+      if (!group || !Array.isArray(group.questList)) return;
+      group.questList.forEach((raw) => {
+        if (!raw || typeof raw !== "object") return;
+        const questionId = String(raw.questionId == null ? "" : raw.questionId);
+        if (!questionId) return;
+        const options = (Array.isArray(raw.optionList) ? raw.optionList : [])
+          .filter((item) => item && typeof item === "object")
+          .map((item) => ({
+            label: String(item.orderNo == null ? "" : item.orderNo).replace(/[.．、\s]/g, "").toUpperCase().slice(0, 1),
+            content: hikeHtmlText(item.content),
+            isCorrect: Number(item.isCorrect) === 1
+          }));
+        questions.push({
+          questionId,
+          typeId: Number(raw.questionTypeId),
+          typeName: String(raw.questionTypeName == null ? "" : raw.questionTypeName),
+          content: hikeHtmlText(raw.content),
+          options,
+          referenceAnswer: answers.get(questionId) || ""
+        });
+      });
+    });
+    return questions;
+  };
+
+  const hikeLoadPaper = async (page) => {
+    const query = new URLSearchParams(location.search);
+    const parts = location.pathname.split("/").filter(Boolean);
+    const index = parts.indexOf("exam-hub");
+    const courseId = index >= 0 ? parts[index + 1] || "" : "";
+    if (page === "homework") {
+      const data = await hikePostJson(HIKE_PAPER_API.homework, {
+        courseId,
+        homeworkId: query.get("homeworkId") || "",
+        paperId: query.get("paperId") || "",
+        examId: query.get("examId") || ""
+      });
+      const paper = data.paperContent && typeof data.paperContent === "object" ? data.paperContent : {};
+      return hikePaperQuestions(paper.groupList, null);
+    }
+    const data = await hikePostJson(HIKE_PAPER_API.training, {
+      courseId,
+      trainingBankId: query.get("trainingBankId") || "",
+      practiceQuestionsMainId: query.get("practiceQuestionsMainId") || "",
+      onlyPreviewError: ""
+    });
+    return hikePaperQuestions(data.groupList, data.questionAnswerList);
+  };
+
+  const hikePlatformAnswers = (info, type) => {
+    if (!info) return [];
+    const correct = (info.options || []).filter((item) => item.isCorrect && item.content).map((item) => item.content);
+    if (correct.length) return correct;
+    const raw = String(info.referenceAnswer == null ? "" : info.referenceAnswer).trim();
+    if (!raw || /^[\d,，\s]+$/.test(raw)) return [];
+    if (type === "2") return raw.split(/[,，;；、#|\n]+/).map((item) => hikeHtmlText(item)).filter(Boolean);
+    if (["0", "1", "3"].includes(type) && /^[A-Za-z]+$/.test(raw.replace(/[\s,，;；、#|]/g, ""))) {
+      const map = new Map((info.options || []).map((item) => [item.label, item.content]));
+      const mapped = raw.replace(/[\s,，;；、#|]/g, "").toUpperCase().split("").map((ch) => map.get(ch)).filter(Boolean);
+      if (mapped.length) return mapped;
+    }
+    return [hikeHtmlText(raw)];
+  };
+
+  const hikeDomOptionLabel = (option) => {
+    try {
+      const el = option.querySelector(".option-order");
+      const m = el ? String(el.textContent || "").trim().match(/^([A-Za-z])/) : null;
+      if (m) return m[1].toUpperCase();
+      const tm = hikeClean(hikeOptionText(option)).match(/^([a-h])[.、．:：]/);
+      return tm ? tm[1].toUpperCase() : "";
+    } catch (e) {
+      return "";
+    }
+  };
+
+  const hikePlatformIndexes = (info, optionNodes) => {
+    if (!info || !Array.isArray(info.options) || info.options.length !== optionNodes.length) return [];
+    const labels = optionNodes.map(hikeDomOptionLabel);
+    const picked = [];
+    info.options.forEach((option, index) => {
+      if (!option.isCorrect) return;
+      const want = String(option.label || "").toUpperCase();
+      let at = want ? labels.indexOf(want) : -1;
+      if (at < 0) at = index;
+      if (!picked.includes(at)) picked.push(at);
+    });
+    return picked;
+  };
+
+
   const hikeClean = (text) => String(text || "").replace(/\s+/g, "").toLowerCase();
 
   const hikeOptionsOf = (card) => Array.from(card.querySelectorAll(HIKE_OPTION_SEL));
@@ -18561,7 +19017,7 @@ function createPPZhsQueue(options = {}) {
     const texts = options.map(option => hikeClean(hikeOptionText(option)).replace(/^[a-h][.、．:：]/,""));
     const picked = new Set();
     for (const answer of answers) {
-      const target = hikeClean(answer);
+      const target = hikeClean(answer).replace(/^[a-h][.、．:：]/, "");
       if (!target) return [];
       if (/^[a-h](?:[,，、]?[a-h])*$/.test(target)) {
         for (const ch of target.replace(/[,，、]/g,"")) {
@@ -18613,23 +19069,36 @@ function createPPZhsQueue(options = {}) {
     return filled > 0;
   };
 
-  const hikeCardQuestion = (card) => {
+  const hikeCardQuestion = (card, info) => {
     const optionNodes = Array.from(card.querySelectorAll(HIKE_OPTION_SEL));
     const titleNode = card.querySelector(".qeustion-content, .question-content, .combination-content");
     const typeNode = card.querySelector(".title-box .title, .combination-title");
+    const platformOptions = info && Array.isArray(info.options) ? info.options.map((option) => option.content || "") : [];
+    const usePlatformOptions = platformOptions.length > 0 && platformOptions.length === optionNodes.length;
+    const platformTitle = info && info.content ? String(info.content) : "";
+    const platformType = info ? (HIKE_PLATFORM_TYPE_CODES[Number(info.typeId)] || ppZhTypeCodeOf(info.typeName || "")) : "";
     const options = {};
     optionNodes.forEach((node) => {
       options[zhPaperClean(hikeOptionText(node))] = node;
     });
     return {
       element: card,
-      type: ppZhTypeCodeOf(typeNode ? typeNode.textContent : ""),
-      title: zhPaperClean(titleNode?.textContent || "") || (titleNode?.querySelector(ppMediaSelector) ? "[图片题干]" : ""),
-      optionsText: optionNodes.map((node) => zhPaperClean(hikeOptionText(node))),
+      type: platformType || ppZhTypeCodeOf(typeNode ? typeNode.textContent : ""),
+      title: zhPaperClean(platformTitle) || zhPaperClean(titleNode?.textContent || "") || (titleNode?.querySelector(ppMediaSelector) ? "[图片题干]" : ""),
+      optionsText: usePlatformOptions ? platformOptions.map((text) => zhPaperClean(text)) : optionNodes.map((node) => zhPaperClean(hikeOptionText(node))),
       options,
       workType: "zhs",
       refer: location.href
     };
+  };
+
+  const hikeFillIndexes = async (optionNodes, indexes, current) => {
+    if (!indexes.length) return false;
+    for (const index of indexes) {
+      const node = optionNodes[index];
+      if (!node || !current() || !node.isConnected || !await hikePick(node)) return false;
+    }
+    return true;
   };
 
   const hikeFillChoice = async (optionNodes, type, answers, current) => {
@@ -18644,32 +19113,64 @@ function createPPZhsQueue(options = {}) {
   const hikeLocked = card => !card.isConnected || card.matches(".is-disabled,[aria-disabled=true]") ||
     !!card.querySelector(".stu-score-show,.is-choose,.is-checked,input:checked,input:disabled,[aria-checked=true],.ProseMirror[contenteditable=false]") || hikeOptionsOf(card).some(hikeIsPicked) ||
     Array.from(card.querySelectorAll(".ProseMirror,textarea")).some(el => (el.value || el.textContent).trim());
-  const hikeSolveExamCards = async (log, isActive) => {
+  const hikeSolveExamCards = async (log, isActive, platformQuestions, page) => {
     const cards = Array.from(document.querySelectorAll(HIKE_CARD_SEL)).filter(card=>!card.querySelector(HIKE_CARD_SEL));
+    const platformByCard = new Map();
+    if (Array.isArray(platformQuestions)) {
+      platformQuestions.forEach((info, index) => {
+        let found = null;
+        try { found = info && info.questionId ? document.getElementById(info.questionId) : null; } catch (e) {}
+        if (!found || !found.matches || !found.matches(HIKE_CARD_SEL)) found = cards[index] || null;
+        if (found && !platformByCard.has(found)) platformByCard.set(found, info);
+      });
+    }
     let filled = 0;
     for (const card of cards) {
       if (!isActive()) return;
       if (hikeLocked(card)) continue;
-      let question = hikeCardQuestion(card);
+      const info = platformByCard.get(card) || null;
+      let question = hikeCardQuestion(card, info);
       for (let i=0;i<20 && isActive() && !hikeLocked(card) &&
           (!question.title || (["0","1","3"].includes(question.type) && hikeOptionsOf(card).length<2));i++) {
         await zhSleep(0.2);
-        question = hikeCardQuestion(card);
+        question = hikeCardQuestion(card, info);
       }
       if (!isActive() || hikeLocked(card)) continue;
       if (!question.title || (["0","1","3"].includes(question.type) && hikeOptionsOf(card).length < 2)) continue;
       const key = ppCardKey(card);
       question.isActive = () => isActive() && !hikeLocked(card) && key === ppCardKey(card);
-      const result = await queryAnswer(question);
+      const current = () => isActive() && key === ppCardKey(card);
+      const platformAnswer = page === "training" && info ? hikePlatformAnswers(info, question.type) : null;
+      const result = platformAnswer
+        ? { code: 200, data: { answer: platformAnswer, source: "平台标准答案" } }
+        : await queryAnswer(question);
       if (!question.isActive()) continue;
       const answers = result && result.code === 200 && result.data ? result.data.answer : null;
       if (!Array.isArray(answers) || !answers.length) continue;
+      const optionNodes = hikeOptionsOf(card);
+      let done = false;
       if (question.type === "0" || question.type === "1" || question.type === "3") {
-        if (await hikeFillChoice(hikeOptionsOf(card), question.type, answers, ()=>isActive() && key===ppCardKey(card))) filled += 1;
-      } else if (await hikeWriteEditors(card, answers)) {
-        filled += 1;
+        const platformIndexes = page === "training" && info ? hikePlatformIndexes(info, optionNodes) : [];
+        if (platformIndexes.length && (question.type === "1" || platformIndexes.length === 1)) {
+          done = await hikeFillIndexes(optionNodes, platformIndexes, current);
+        }
+        if (!done) done = await hikeFillChoice(optionNodes, question.type, answers, current);
+      } else {
+        done = await hikeWriteEditors(card, answers);
       }
-      await zhSleep(0.3);
+      if (done) {
+        filled += 1;
+        if (page === "training") {
+          try {
+            const submit = card.querySelector(".sumbit-btn button");
+            if (submit && !submit.disabled && !submit.hasAttribute("disabled")) {
+              submit.click();
+              await zhSleep(0.8);
+            }
+          } catch (e) {}
+        }
+        await zhSleep(0.3);
+      }
     }
     log.addLog(`共 ${cards.length} 题，已填入 ${filled} 题，请检查后手动提交`, "warning");
   };
@@ -18746,8 +19247,18 @@ function createPPZhsQueue(options = {}) {
       if (!isActive()) return;
       await zhSleep(0.25);
     }
+    let platformQuestions = null;
+    if (page === "homework" || page === "training") {
+      try {
+        platformQuestions = await hikeLoadPaper(page);
+        log.addLog(`已读取平台题目 ${platformQuestions.length} 道`, "info");
+      } catch (error) {
+        log.addLog(`读取平台题目失败（${error && error.message ? error.message : error}），改为从页面读取题目..`, "warning");
+      }
+      if (!isActive()) return;
+    }
     if (page === "legacy") await hikeSolveLegacyCards(log, isActive);
-    else await hikeSolveExamCards(log, isActive);
+    else await hikeSolveExamCards(log, isActive, platformQuestions, page);
   };
 
   const PP_HIKE_DETAIL_PATH = "/stu/study/resource-detail";
@@ -19178,6 +19689,7 @@ function createPPZhsQueue(options = {}) {
     pptSlide: ".swiper-container .container",
     pptUnread: ".noRead",
     videoBox: ".video-box",
+    playerTime: ".xt_video_player_current_time_display",
     progressText: ".progress-wrap .text",
     classroomFrame: "iframe.lesson-report-mobile",
     navCollapsed: ".nav-item-title:not(.is-expand)",
@@ -19304,50 +19816,291 @@ function createPPZhsQueue(options = {}) {
     }
   };
 
+  const yktPlayerTimeDone = (doc, media) => {
+    try {
+      const root = doc || document;
+      let scope = null;
+      try {
+        scope = media && media.closest
+          ? media.closest(".xt_video_player, #video-box, .video-player, .detail-container")
+          : null;
+      } catch (e) {
+        scope = null;
+      }
+      const node = scope ? scope.querySelector(YKT_SEL.playerTime) : (media ? null : root.querySelector(YKT_SEL.playerTime));
+      if (!node) return false;
+      const text = (node.textContent || "").trim();
+      const parts = text.split("/").map((str) => str.trim());
+      if (parts.length !== 2 || !parts[0] || parts[0] !== parts[1]) return false;
+      const toSec = (value) => {
+        if (!/^\d{1,3}(?::\d{1,2}){1,2}$/.test(value)) return NaN;
+        const nums = value.split(":").map((num) => Number(num));
+        if (nums.length === 2) {
+          if (nums[1] >= 60) return NaN;
+          return nums[0] * 60 + nums[1];
+        }
+        if (nums[1] >= 60 || nums[2] >= 60) return NaN;
+        return nums[0] * 3600 + nums[1] * 60 + nums[2];
+      };
+      const total = toSec(parts[1]);
+      return Number.isFinite(total) && total > 0;
+    } catch (e) {
+      return false;
+    }
+  };
+
+  const forceMediaRate = (media, rate) => {
+    if (!media) return false;
+    let ok = false;
+    try {
+      const win = media.ownerDocument && media.ownerDocument.defaultView;
+      const proto = (win && win.HTMLMediaElement && win.HTMLMediaElement.prototype) || HTMLMediaElement.prototype;
+      const desc = Object.getOwnPropertyDescriptor(proto, "playbackRate");
+      if (desc && typeof desc.set === "function") {
+        if (!media.__ppRateLocked) {
+          Object.defineProperty(media, "playbackRate", {
+            configurable: true,
+            get() { return this.__ppForcedRate; },
+            set() {}
+          });
+          media.__ppRateLocked = true;
+        }
+        media.__ppForcedRate = rate;
+        desc.set.call(media, rate);
+        ok = true;
+        try {
+          const defDesc = Object.getOwnPropertyDescriptor(proto, "defaultPlaybackRate");
+          if (defDesc && typeof defDesc.set === "function") defDesc.set.call(media, rate);
+        } catch (e) {}
+      }
+    } catch (e) {
+      ok = false;
+    }
+    if (!ok) {
+      try {
+        if (media.__ppRateLocked) {
+          try { delete media.playbackRate; } catch (e) {}
+          media.__ppRateLocked = false;
+        }
+        media.playbackRate = rate;
+        ok = true;
+      } catch (e) {
+        ok = false;
+      }
+    }
+    try {
+      const labelDoc = media.ownerDocument || document;
+      const label = labelDoc.querySelector("xt-speedvalue");
+      if (label) label.textContent = `${Number(rate).toFixed(2)}X`;
+    } catch (e) {}
+    return ok;
+  };
+
   const yktMediaFinished = media => !!media?.ended && !media.error;
 
-  const yktPlayMedia = async (media, opts) => {
-    const logs = useLogStore();
-    const original = { muted: media.muted, loop: media.loop, rate: media.playbackRate };
-    let requestedRate;
+  const yktPlayMedia = (media, opts) => new Promise((resolve) => {
+    let settled = false;
+    let lastTime = -1;
+    let stallTicks = 0;
+    let ticker = null;
+    let labelObserver = null;
+    const original = { muted: media.muted, loop: media.loop, rate: Number(media.playbackRate) || 1, defaultRate: Number(media.defaultPlaybackRate) || Number(media.playbackRate) || 1 };
     let mutedByScript = false;
-    const applyRate = () => {
-      const rate = Number(opts.getRate?.() ?? opts.rate);
-      if (!Number.isFinite(rate) || rate <= 0 || requestedRate === rate) return;
-      requestedRate = rate;
-      try { media.playbackRate = rate; } catch {
-        logs.addLog("播放器未接受所选速度，请在播放器中手动设置。", "warning");
+    const readRate = () => {
+      try {
+        const raw = typeof opts.getRate === "function" ? opts.getRate() : opts.rate;
+        const num = Number(raw);
+        return Number.isFinite(num) && num > 0 ? num : 1;
+      } catch (e) {
+        return 1;
       }
     };
-    const reason = await supervisePlayback(media, {
-      schedule: afkIntervalHandle, scope: pageScope, now: () => performance.now(),
-      start() {
-        media.loop = false;
-        if (opts.restart) media.currentTime = 0;
-        applyRate();
-        if (media.paused && !media.muted) {
-          media.muted = true;
-          mutedByScript = true;
+    let currentRate = readRate();
+    const syncSpeedLabel = () => {
+      try {
+        const label = document.querySelector("xt-speedvalue");
+        if (!label) return;
+        const want = `${currentRate.toFixed(2)}X`;
+        if ((label.textContent || "").trim() !== want) label.textContent = want;
+      } catch (e) {}
+    };
+    let onEnded = null;
+    let onPause = null;
+    let onError = null;
+    const finish = (reason) => {
+      if (settled) return;
+      settled = true;
+      if (ticker) ticker.stop();
+      if (labelObserver) {
+        try { labelObserver.disconnect(); } catch (e) {}
+        labelObserver = null;
+      }
+      try {
+        if (onEnded) media.removeEventListener("ended", onEnded);
+        if (onPause) media.removeEventListener("pause", onPause);
+        if (onError) media.removeEventListener("error", onError);
+      } catch (e) {}
+      onEnded = null;
+      onPause = null;
+      onError = null;
+      try {
+        if (!media.loop) media.loop = original.loop;
+        if (mutedByScript && media.muted) media.muted = original.muted;
+        if (media.__ppRateLocked) {
+          try { delete media.playbackRate; } catch (e) {}
+          media.__ppRateLocked = false;
         }
-        return media.play();
-      },
-      update: applyRate
-    });
+        if (Math.abs((Number(media.playbackRate) || 1) - original.rate) > 0.001) media.playbackRate = original.rate;
+        if (Math.abs((Number(media.defaultPlaybackRate) || 1) - original.defaultRate) > 0.001) media.defaultPlaybackRate = original.defaultRate;
+      } catch (e) {}
+      resolve(reason);
+    };
+    forceMediaRate(media, currentRate);
+    try { media.loop = false; } catch (e) {}
+    if (media.paused && !media.muted) {
+      try { media.muted = true; mutedByScript = true; } catch (e) {}
+    }
+    const verifyRate = () => {
+      try {
+        const actual = Number(media.playbackRate) || 1;
+        const ok = Math.abs(actual - currentRate) < 0.05;
+        useLogStore().addLog(
+          ok ? `倍速校验通过：实际 ${actual}x` : `倍速校验失败：期望 ${currentRate}x，实际 ${actual}x`,
+          ok ? "success" : "warning",
+        );
+      } catch (e) {}
+    };
+    try { setTimeout(() => { if (!settled) verifyRate(); }, 1500); } catch (e) {}
     try {
-      if (!media.loop) media.loop = original.loop;
-      if (mutedByScript && media.muted) media.muted = original.muted;
-      if (media.playbackRate === requestedRate) media.playbackRate = original.rate;
-    } catch {}
-    const hint = {
-      blocked: "浏览器阻止了自动播放，请手动点击播放。",
-      error: "媒体加载或播放失败，请检查网络和播放器。",
-      paused: "播放器暂停超过一分钟，请手动继续。",
-      stalled: "播放进度已有一分钟未变化，请检查缓冲状态。",
-      switched: "播放器或媒体来源已切换，已结束上一次播放。"
-    }[reason];
-    if (hint && !pageScope.closed) logs.addLog(hint, "warning");
-    return reason;
-  };
+      const label = document.querySelector("xt-speedvalue");
+      if (label) {
+        labelObserver = new MutationObserver(() => syncSpeedLabel());
+        labelObserver.observe(label, { childList: true, characterData: true, subtree: true });
+      }
+    } catch (e) {}
+    syncSpeedLabel();
+    try {
+      const duration = Number(media.duration);
+      const seekTarget = Number.isFinite(duration) && duration > 5 ? 1 : 0;
+      if ((opts && opts.restart) || !media.currentTime || media.currentTime < 1) media.currentTime = seekTarget;
+    } catch (e) {}
+    const startedSrc = String(media.currentSrc || media.src || "");
+    onEnded = () => finish("ended");
+    onPause = () => {
+      if (media.ended || settled) return;
+      if (String(media.currentSrc || media.src || "") !== startedSrc) return;
+      setTimeout(() => {
+        if (settled || media.ended) return;
+        if (String(media.currentSrc || media.src || "") !== startedSrc) return;
+        try { media.play(); } catch (e) {}
+      }, 800);
+    };
+    onError = () => finish("error");
+    media.addEventListener("ended", onEnded);
+    media.addEventListener("pause", onPause);
+    media.addEventListener("error", onError);
+    const tick = () => {
+      try {
+        yktDismissPopups(undefined, media.ownerDocument || document);
+        if (!media.isConnected) return finish("switched");
+        if (yktMediaFinished(media)) return finish("ended");
+        const nextRate = readRate();
+        if (Math.abs(nextRate - currentRate) > 0.05) {
+          currentRate = nextRate;
+          try { useLogStore().addLog(`倍速已更新：${currentRate}x`, "info"); } catch (e) {}
+        }
+        forceMediaRate(media, currentRate);
+        syncSpeedLabel();
+        if (media.paused && !media.ended) media.play().catch(() => {});
+        if (media.currentTime !== lastTime) {
+          lastTime = media.currentTime;
+          stallTicks = 0;
+        } else {
+          stallTicks++;
+        }
+        if (stallTicks >= 8) {
+          const ownerDoc = media.ownerDocument || document;
+          if (yktUiProgressDone(ownerDoc, media) || yktPlayerTimeDone(ownerDoc, media)) return finish("ended");
+        }
+        if (stallTicks > 60) return finish("stalled");
+      } catch (e) {}
+    };
+    ticker = afkIntervalHandle(tick, 1000);
+    try {
+      useLogStore().addLog(`开始播放：${opts.title || "视频"}`, "primary");
+    } catch (e) {}
+    Promise.resolve(media.play())
+      .then(() => {
+        try {
+          useLogStore().addLog(`播放成功，倍速：${Number(media.playbackRate) || 1}x`, "primary");
+        } catch (e) {}
+      })
+      .catch((error) => {
+        try {
+          const blocked = error && error.name === "NotAllowedError";
+          useLogStore().addLog(blocked ? "浏览器阻止了自动播放，请手动点击播放。" : "媒体加载或播放失败，请检查网络和播放器。", "warning");
+        } catch (e) {}
+        finish(error && error.name === "NotAllowedError" ? "blocked" : "error");
+      });
+  });
+
+  const yktPlayMediaCalm = (media, opts) => new Promise((resolve) => {
+    let settled = false;
+    let ticker = null;
+    let onEnded = null;
+    let onPause = null;
+    const finish = (reason) => {
+      if (settled) return;
+      settled = true;
+      if (ticker) {
+        try { ticker.stop(); } catch (e) {}
+      }
+      try {
+        if (onEnded) media.removeEventListener("ended", onEnded);
+        if (onPause) media.removeEventListener("pause", onPause);
+      } catch (e) {}
+      onEnded = null;
+      onPause = null;
+      resolve(reason);
+    };
+    let rate = 1;
+    try {
+      const raw = typeof opts.getRate === "function" ? opts.getRate() : opts.rate;
+      const num = Number(raw);
+      if (Number.isFinite(num) && num > 0) rate = num;
+    } catch (e) {}
+    try {
+      const duration = Number(media.duration);
+      media.currentTime = Number.isFinite(duration) && duration > 5 ? 1 : 0;
+    } catch (e) {}
+    try { media.playbackRate = rate; } catch (e) {}
+    ppMuteOnce(media);
+    const startedSrc = String(media.currentSrc || media.src || "");
+    onEnded = () => finish("ended");
+    onPause = () => {
+      if (media.ended || settled) return;
+      if (String(media.currentSrc || media.src || "") !== startedSrc) return;
+      setTimeout(() => {
+        if (settled || media.ended) return;
+        if (String(media.currentSrc || media.src || "") !== startedSrc) return;
+        try { media.play(); } catch (e) {}
+      }, 900);
+    };
+    media.addEventListener("ended", onEnded);
+    media.addEventListener("pause", onPause);
+    try {
+      useLogStore().addLog(`开始播放：数字人视频，倍速 ${rate}x`, "primary");
+    } catch (e) {}
+    Promise.resolve(media.play()).catch(() => {});
+    ticker = afkIntervalHandle(() => {
+      try {
+        yktDismissPopups(undefined, media.ownerDocument || document);
+        if (!media.isConnected) return finish("switched");
+        if (yktMediaFinished(media)) return finish("ended");
+        if (media.paused && !media.ended) media.play().catch(() => {});
+      } catch (e) {}
+    }, 2000);
+  });
 
   const yktCourseReturnUrl = () => {
     try {
@@ -21215,7 +21968,10 @@ function createPPZhsQueue(options = {}) {
             yktRateWarned = true;
             logStore.addLog(`当前倍速 ${initialRate}x 偏高，可能被平台判定异常、学习记录被清空，请谨慎使用`, "warning");
           }
-          const reason = await yktPlayMedia(media, { getRate: yktEffectiveRate, restart: restudy });
+          const isDigitalHuman = !isAudio && !!document.querySelector(".digital-human-video-element-selector");
+          const reason = isDigitalHuman
+            ? await yktPlayMediaCalm(media, { getRate: yktEffectiveRate, logStore })
+            : await yktPlayMedia(media, { getRate: yktEffectiveRate, restart: restudy });
           if (reason !== "ended") {
             logStore.addLog("播放中断，已停止自动切换。", "warning");
             return;
@@ -22370,10 +23126,10 @@ function createPPZhsQueue(options = {}) {
     { keyword: "wenda.zhihuishu.com", logic: useZhClassroomStudy },
     { keyword: "polymas.com", logic: useZhClassroomStudy },
     { keyword: "hike-teaching-center.polymas.com", match: ppHikeStudyPage, logic: usePpHikeStudy },
-    { keyword: "hike-teaching-center.polymas.com/stu/answer-homework", logic: useHikePaperAnswer },
-    { keyword: "hike-teaching-center.polymas.com/stu/answer-training", logic: useHikePaperAnswer },
-    { keyword: "hike-teaching-center.polymas.com/stu-exam/answer-exam", logic: useHikePaperAnswer },
-    { keyword: "hike-teaching-center.polymas.com/stu-hike/stuHomeworkDo", logic: useHikePaperAnswer },
+    { keyword: "/stu/answer-homework", match: ppIsHikeHost, logic: useHikePaperAnswer },
+    { keyword: "/stu/answer-training", match: ppIsHikeHost, logic: useHikePaperAnswer },
+    { keyword: "/stu-exam/answer-exam", match: ppIsHikeHost, logic: useHikePaperAnswer },
+    { keyword: "/stu-hike/stuHomeworkDo", match: ppIsHikeHost, logic: useHikePaperAnswer },
     { keyword: "examloop.zhihuishu.com/exam/", logic: useZhsPaperAnswerLogic },
     { keyword: "studentexamcomh5.zhihuishu.com/studentReviewTestOrExam", logic: useZhsPaperAnswerLogic },
     { keyword: "smartcourseexam.zhihuishu.com/ReviewExam", logic: useZhsPaperAnswerLogic },
@@ -23716,27 +24472,10 @@ function createPPZhsQueue(options = {}) {
     });
   }
 
-  if (pageHost && !pageHost.endsWith(".xhz123.icu")) {
-    const ppTextAreas = ".questionLi,.TiMu,.mark_item,.question-item,.subject-item,.exercise-item,.examPaper_subject,.questionBox,.questionContent,.question-area-content,.exam-item,.q_main,.font-cxsecret,.xuetangx-com-encrypted-font";
-    ppAddStartupStyle(":is(" + ppTextAreas + "),:is(" + ppTextAreas + ") :not(input,textarea,button,select,[contenteditable],[contenteditable] *){-webkit-user-select:text!important;user-select:text!important}");
-    const ppTextActions = event => {
-      const target = event.target;
-      if (target?.closest?.("input,textarea,select,button,[role=textbox],[contenteditable],#chaoxing-helper-root") || target?.isContentEditable) return;
-      let node = target;
-      if (event.type === "copy") {
-        const selected = document.getSelection?.();
-        if (!selected?.rangeCount || selected.isCollapsed) return;
-        node = selected.getRangeAt(0).commonAncestorContainer;
-      }
-      if (node?.nodeType !== 1) node = node?.parentElement;
-      if (node?.closest?.(ppTextAreas) && !node.isContentEditable) event.stopImmediatePropagation();
-    };
-    for (const type of ["copy","contextmenu","selectstart"]) document.addEventListener(type,ppTextActions,true);
-  }
-
   if (pageHost === "zhihuishu.com" || pageHost.endsWith(".zhihuishu.com")) {
     ppfxGuardTrustTimers();
     installZhsPageBridge();
+    installZhPaperProbe();
   }
 
   let preloadStarted = false;
