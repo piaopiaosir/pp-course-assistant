@@ -2,7 +2,7 @@
 // @name         |🥇PP网课小助手|飘飘|
 // @namespace    飘飘
 // @license      MIT
-// @version      4.7.9
+// @version      4.7.10
 // @author       PIAOPIAO
 // @description  (´-ω-`)《题库免费、AI 双校验，这合理吗？》｜超星学习通·知到智慧树·雨课堂｜Claude/ChatGPT/Gemini/DeepSeek等N款AI都支持哦｜视频自动播放倍速+章节任务+作业考试全题型自动答题｜手机平板可用｜
 // @icon         https://cdn.jsdmirror.com/gh/piaopiaosir/pp-course-assistant@main/newicon.png
@@ -350,10 +350,8 @@ const LAYOUT_CSS = `@keyframes ppFade{from{opacity:0;transform:translateY(-3px);
 .pp-scale-btn:hover{border-color:#c7d7f5;color:var(--pp-brand);}
 .pp-scale-btn.is-active{border-color:#bcd0f4;background:var(--pp-brand-weak);color:var(--pp-brand);font-weight:600;}
 .pp-scale-note{margin:5px 0 0;font-size:8.5px;color:var(--pp-text-4);line-height:1.4;}
-.pp-volume-row{display:flex;align-items:center;gap:6px;margin-top:7px;}
-.pp-volume-row input[type=range]{flex:1;min-width:0;accent-color:var(--pp-brand);cursor:pointer;}
-.pp-volume-mute{flex:none;height:24px;padding:0 9px;border:1px solid var(--pp-line);border-radius:6px;background:#fff;color:var(--pp-brand);font-size:9.5px;cursor:pointer;}
-.pp-volume-mute:disabled,.pp-volume-row input:disabled{opacity:.45;cursor:default;}
+.pp-row .pp-volume-range{width:104px;height:20px;margin:0;accent-color:var(--pp-brand);cursor:pointer;}
+.pp-row .pp-volume-range:disabled{opacity:.45;cursor:default;}
 .pp-volume-value{flex:none;min-width:30px;text-align:right;font-size:9.5px;color:var(--pp-text-2);font-variant-numeric:tabular-nums;}
 .pp-rec-tips{flex:none;border:1px solid #dbe8ff;border-radius:10px;background:#f5f9ff;padding:9px 10px;display:flex;flex-direction:column;gap:5px;}
 .pp-rec-tips.is-warning{border-color:#f3dfbf;background:#fff9ef;}
@@ -4206,20 +4204,27 @@ function migratePreferences(defaults, saved) {
         ]);
       };
 
-      const renderVolumeCard = () => vue.h("div", { class: "pp-scale-card pp-volume-card" }, [
-        vue.h("div", { class: "pp-scale-head" }, [
-          vue.h("b", null, "视频音量"),
-          vue.h("span", null, listening.available ? "本页播放器" : "未检测到播放中的视频")
-        ]),
-        vue.h("div", { class: "pp-volume-row" }, [
-          vue.h("button", { type: "button", class: "pp-volume-mute", disabled: !listening.available,
-            onClick: () => adjustListening() }, listening.muted ? "取消静音" : "静音"),
-          vue.h("input", { type: "range", min: 0, max: 100, "aria-label": "播放音量", disabled: !listening.available,
-            value: listening.volume, onInput: (e) => adjustListening(Number(e.target.value)) }),
-          vue.h("span", { class: "pp-volume-value" }, listening.available ? listening.volume + "%" : "--")
-        ]),
-        vue.h("p", { class: "pp-scale-note" }, "调节当前页面播放器的音量与静音，播放中实时生效")
-      ]);
+      const renderVolumeRows = () => {
+        const Switch = vue.resolveComponent("el-switch");
+        const unavailable = !listening.available;
+        return [
+          ppRow("视频音量", [
+            vue.h("input", { type: "range", min: 0, max: 100, class: "pp-volume-range", "aria-label": "播放音量",
+              disabled: unavailable, value: listening.volume,
+              onInput: (e) => adjustListening(Number(e.target.value)) }),
+            vue.h("span", { class: "pp-volume-value" }, unavailable ? "--" : listening.volume + "%")
+          ], { off: unavailable, title: "调节当前页面播放器的音量，播放中实时生效",
+            muted: unavailable ? "未检测到播放中的视频" : "" }),
+          ppRow("静音", vue.h(Switch, {
+            modelValue: listening.muted,
+            size: "small",
+            disabled: unavailable,
+            "onUpdate:modelValue": (value) => {
+              if (!!value !== listening.muted) adjustListening();
+            }
+          }), { off: unavailable, title: "静音当前页面播放器" })
+        ];
+      };
 
       const renderIndex = () => vue.h("div", { class: "pp-settings" }, [
         renderWelfareCard(),
@@ -4239,7 +4244,6 @@ function migratePreferences(defaults, saved) {
           )),
           vue.h("p", { class: "pp-scale-note" }, "放大面板、字体与间距，小屏会自动限制高度")
         ]),
-        renderVolumeCard(),
         vue.h("div", { class: "pp-list-head" }, [
           vue.h("b", null, "功能设置"),
           vue.h("span", null, "更改后刷新页面生效")
@@ -4455,7 +4459,6 @@ function migratePreferences(defaults, saved) {
 
       const renderPartBody = (part) => {
         const nodes = [];
-        if (part.name === PP_KEY.VIDEO) nodes.push(renderVolumeCard());
         boolGroups(part).forEach((params, group) => {
           const active = params.find((p) => p.value);
           const title = groupTitle(part, group);
@@ -4479,6 +4482,7 @@ function migratePreferences(defaults, saved) {
           const row = renderParam(part, param);
           if (row) nodes.push(row);
         });
+        if (part.name === PP_KEY.VIDEO) renderVolumeRows().forEach((row) => nodes.push(row));
         renderHints(part).forEach((hint) => nodes.push(hint));
         return nodes;
       };
