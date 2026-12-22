@@ -2,7 +2,7 @@
 // @name         |🥇PP网课小助手|飘飘|
 // @namespace    飘飘
 // @license      MIT
-// @version      4.7.8
+// @version      4.7.9
 // @author       PIAOPIAO
 // @description  (´-ω-`)《题库免费、AI 双校验，这合理吗？》｜超星学习通·知到智慧树·雨课堂｜Claude/ChatGPT/Gemini/DeepSeek等N款AI都支持哦｜视频自动播放倍速+章节任务+作业考试全题型自动答题｜手机平板可用｜
 // @icon         https://cdn.jsdmirror.com/gh/piaopiaosir/pp-course-assistant@main/newicon.png
@@ -832,6 +832,18 @@ function rainSelfTestResult(main) {
     rainPracticeVisible(b) && /^(已提交|重新作答|重新答题|查看解析)$/.test(b.innerText.trim()));
 }
 
+function rainSelfTestAnsweredCount(main) {
+  const scope = main?.ownerDocument || main;
+  const label = Array.from(scope?.querySelectorAll(".exercise-header .action p") || [])
+    .find(p => p.textContent.trim() === "总答对");
+  const item = label?.parentElement;
+  const text = Array.from(item?.querySelectorAll("p") || [])
+    .map(p => p.textContent || "")
+    .find(value => /\d+\s*[/／]\s*\d+/.test(value)) || "";
+  const match = text.match(/^\s*\d+\s*[/／]\s*(\d+)\s*题?\s*$/);
+  return match ? Number(match[1]) : 0;
+}
+
 function scanRainPractice(root, readType, observe) {
   const docs = [root], frames = [];
   const visible = rainPracticeVisible;
@@ -1241,6 +1253,7 @@ function migratePreferences(defaults, saved) {
     PLAZA_AUTO: "积分课自动学习",
     PLAZA_NEXT_PAGE: "自动翻页",
     SELF_TEST: "自测答题",
+    SELF_TEST_COUNT: "自测题目答题数量",
     ZHS_SPECIAL_STUDY: "特殊学习页适配",
     CX_MOBILE_PRACTICE: "移动端随堂练习适配"
   };
@@ -2483,6 +2496,7 @@ function migratePreferences(defaults, saved) {
                   { name: PP_KEY.SIMILAR, value: true, type: "boolean" },
                   { name: PP_KEY.SIM_DELAY, value: true, type: "boolean" },
                   { name: PP_KEY.ANSWER_GAP, value: 1, type: "number" },
+                  { name: PP_KEY.SELF_TEST_COUNT, value: 1, type: "number", min: 1, max: 100 },
                   { name: PP_KEY.AUTO_SUBMIT, value: true, type: "boolean" }
                 ]
               },
@@ -21345,8 +21359,15 @@ function createPPZhsQueue(options = {}) {
 
   const rainBlocked = doc => Array.from(doc.querySelectorAll(rainDialogSelector)).some(rainPracticeVisible);
   const rainUsable = el => !el.matches(":disabled,.disabled,.is-disabled,.is-loading,[aria-disabled=true],[aria-busy=true]");
+  const rainNextQuestion = main => {
+    const candidates = Array.from(main.querySelectorAll(".training-partner__exercise-footer .to-next-btn.is-next"))
+      .filter(rainPracticeVisible);
+    const next = candidates.find(el => rainUsable(el) && el.innerText.trim() === "下一题");
+    if (!next || candidates.length !== 1) return null;
+    return next;
+  };
 
-  const submitRainSelfTest = async (row, current, running, onSubmitted) => {
+  const submitRainSelfTest = async (row, current, running) => {
     const main = row.item.closest(".training-partner__exercise-main");
     const visible = (root, selector) => Array.from(root.querySelectorAll(selector)).filter(rainPracticeVisible);
     const enabled = () => readYktParam(PP_KEY.ANSWER, PP_KEY.AUTO_SUBMIT, true) === true;
@@ -21377,7 +21398,6 @@ function createPPZhsQueue(options = {}) {
           if (!same() || blocked()) return "";
           const confirmed = result();
           if (!confirmed) return "";
-          onSubmitted(confirmed);
           return "submitted";
         }
         return "";
@@ -21456,6 +21476,10 @@ function createPPZhsQueue(options = {}) {
     let run = null, busy = false, lastSeen = "", lastState = "", timer = null;
     const processed = new Set();
     const path = kind === "自测" && rainPracticeRoute(location.href)?.path;
+    const selfTestConfiguredTarget = kind === "自测"
+      ? Math.max(1, Math.min(100, Number(readYktParam(PP_KEY.ANSWER, PP_KEY.SELF_TEST_COUNT, 1)) || 1))
+      : 1;
+    let selfTestHandled = 0;
     let pendingResult, manualRow, openedMenu = false;
     const bindJob = key => {
       finishedSelfTests.set(path,key);
@@ -21464,9 +21488,29 @@ function createPPZhsQueue(options = {}) {
     const finishSelfTest = result => {
       const jobs = document.querySelectorAll(YKT_SEL.job + ".is-active");
       bindJob(jobs.length === 1 && yktJobTag(jobs[0]) === "自测" ? jobKey(jobs[0]) : null);
-      seenRainResults.add(result);
+      if (result) seenRainResults.add(result);
       observer.disconnect();
       cached = null;
+    };
+    const processSelfTestResult = (main, result) => {
+      if (!result || seenRainResults.has(result)) return false;
+      seenRainResults.add(result);
+      selfTestHandled += 1;
+      const pageCount = rainSelfTestAnsweredCount(main);
+      if ((pageCount > 0 && pageCount < selfTestConfiguredTarget) ||
+          (pageCount === 0 && selfTestHandled < selfTestConfiguredTarget)) {
+        const next = rainNextQuestion(main);
+        if (next) {
+          next.click();
+          pendingResult = null;
+          manualRow = null;
+          lastSeen = "";
+          cached = null;
+          return true;
+        }
+      }
+      finishSelfTest(result);
+      return true;
     };
     const advanceSelfTest = () => {
       if (!readYktParam(PP_KEY.YKT_CHAPTER, PP_KEY.AUTO_NEXT, true) || rainBlocked(document)) return;
@@ -21523,13 +21567,14 @@ function createPPZhsQueue(options = {}) {
           pendingResult = null;
           return;
         }
+        if (path && rainSelfTestAnsweredCount(pending.main || document) >= selfTestConfiguredTarget) {
+          finishSelfTest();
+          return advanceSelfTest();
+        }
         if (path && pending.result && !seenRainResults.has(pending.result) &&
             (!processed.size || (manualRow && pending.main.contains(manualRow.item) &&
               manualRow.item.querySelector(".problem-item-index")?.textContent.trim() === manualRow.number))) {
-          if (pendingResult === pending.result) {
-            finishSelfTest(pending.result);
-            return advanceSelfTest();
-          }
+          if (pendingResult === pending.result) return processSelfTestResult(pending.main, pending.result);
           pendingResult = pending.result;
           cached = null;
           return;
@@ -21640,8 +21685,12 @@ function createPPZhsQueue(options = {}) {
             fillRate:computeFillRate(filled,batch.length)});
           if (kind === "自测" && pending.rows.length === 1 && filled && !question.skipped) {
             run.update({detail:"正在核对自测提交状态"});
-            submitKind = await submitRainSelfTest(row, current, () => active() && progress.runId === run.id, finishSelfTest);
+            submitKind = await submitRainSelfTest(row, current, () => active() && progress.runId === run.id);
             cached = null;
+            if (path && submitKind === "submitted" && active()) {
+              processSelfTestResult(row.item.closest(".training-partner__exercise-main"),
+                rainSelfTestResult(row.item.closest(".training-partner__exercise-main")));
+            }
           }
           if (path) manualRow = question.skipped || submitKind === "autoOff" ? row : null;
         }
