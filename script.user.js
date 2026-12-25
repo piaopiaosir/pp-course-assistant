@@ -2,7 +2,7 @@
 // @name         |🥇PP网课小助手|飘飘|
 // @namespace    飘飘
 // @license      MIT
-// @version      4.7.9
+// @version      4.7.10
 // @author       PIAOPIAO
 // @description  (´-ω-`)《题库免费、AI 双校验，这合理吗？》｜超星学习通·知到智慧树·雨课堂｜Claude/ChatGPT/Gemini/DeepSeek等N款AI都支持哦｜视频自动播放倍速+章节任务+作业考试全题型自动答题｜手机平板可用｜
 // @icon         https://cdn.jsdmirror.com/gh/piaopiaosir/pp-course-assistant@main/newicon.png
@@ -7392,7 +7392,7 @@ function migratePreferences(defaults, saved) {
   const ppRichKey = el => el ? JSON.stringify([el.textContent.trim(), ...Array.from(el.querySelectorAll(ppMediaSelector + ",iframe,table"), node =>
     node.matches("table,svg,math") ? node.outerHTML : ["src","data-src","data-original","data-actualsrc","data-lazy-src","data-echo","data-url","data-latex","data-slatex","alt","poster"].map(k => node.getAttribute(k)))]) : "";
   const ppCardKey = el => JSON.stringify([el.dataset.questionId, el.dataset.problemId,
-    ...Array.from(el.querySelectorAll(".question-topic,.qeustion-content,.question-content,.combination-content,.option-item,label,.problem-body,h4,.item-type,.subject_describe,.smallStem_describe,.nodeLab,.question_score,.title-box,.combination-title," + ppMaterialSelector), ppRichKey)]);
+    ...Array.from(el.querySelectorAll(".question-topic,.qeustion-content,.question-content,.combination-content,.option-item,label,.problem-body,.problem-common__body,.problem-common__options,h4,.item-type,.subject_describe,.smallStem_describe,.nodeLab,.question_score,.title-box,.combination-title," + ppMaterialSelector), ppRichKey)]);
 
   const ppUploadHtml = (html, base) => {
     const tpl = document.createElement("template");
@@ -12141,6 +12141,7 @@ function createPPZhsQueue(options = {}) {
       return "login";
     }
     const mode = getMode();
+    const allowUnfinished = transition.allowUnfinished === true;
     if (mode === "off" || mode === "held") return mode;
     await wait(3);
     if (!isCurrent()) return "changed";
@@ -12153,7 +12154,7 @@ function createPPZhsQueue(options = {}) {
     if (currentMode === "off") return "off";
     if (currentMode !== mode) return "changed";
     if (ppCxNotePending(doc, cardDoc)) return "draft";
-    if (ppCxUnfinishedJobIcons(cardDoc).length) return "blocked";
+    if (!allowUnfinished && ppCxUnfinishedJobIcons(cardDoc).length) return "blocked";
     const confirmation = ppCxIncompleteTaskNext(doc);
     const button = confirmation || ppCxNextButton(doc);
     const tabs = Array.from(doc.querySelectorAll("#prev_tab .prev_ul li"));
@@ -12184,7 +12185,7 @@ function createPPZhsQueue(options = {}) {
       if (currentMode === "held") return mode === "queue" ? "held" : "changed";
       if (currentMode !== mode) break;
       if (ppCxNotePending(doc, cardDoc)) return "draft";
-      if (ppCxUnfinishedJobIcons(cardDoc).length) return "blocked";
+      if (!allowUnfinished && ppCxUnfinishedJobIcons(cardDoc).length) return "blocked";
       const next = ppCxIncompleteTaskNext(doc);
       if (next) {
         transition.confirmed = true;
@@ -12423,7 +12424,7 @@ function createPPZhsQueue(options = {}) {
 		const getMode = () => ppCxQueueInstance?.blocksStudyAdvance() ? "held" :
 		  ppCxQueueInstance?.ownsCurrentCourse() ? "queue" :
 			readCxParamValue(PP_KEY.CHAPTER, PP_KEY.AUTO_NEXT, true) ? "normal" : "off";
-		const transition = { nextSent: false, confirmed: false, busy: false };
+		const transition = { nextSent: false, confirmed: false, busy: false, allowUnfinished: false };
 		const advance = async () => {
 		  if (!isCurrent() || transition.busy || transition.confirmed) return;
 		  const signature = ppCxAdvanceSig(cardDoc);
@@ -12489,6 +12490,7 @@ function createPPZhsQueue(options = {}) {
 		const taskTotal = classified.length;
 		let taskSeq = 0;
 		let taskFailed = false;
+		let pendingDrafts = 0;
 		_currentWatchSubscription = rxjs.from(classified).pipe(rxjs.concatMap(({ iframe, type }) => (async () => {
 		  if (!isCurrent()) return;
 		  taskSeq += 1;
@@ -12512,6 +12514,7 @@ function createPPZhsQueue(options = {}) {
 			return;
 		  }
 		  if (status === "pending") {
+			pendingDrafts += 1;
 			logStore.addLog(`任务点 ${taskIndex}/${taskTotal} 已填入待提交（${taskType}）${taskSuffix}，请检查后提交`, "warning");
 			return;
 		  }
@@ -12534,6 +12537,11 @@ function createPPZhsQueue(options = {}) {
 			  logStore.addLog("本页有任务点处理出错，已停止自动切换，请留在本页检查后手动点「下一节」", "warning");
 			  ppCxDeskNotify("网课小助手", "学习通本页有任务点处理出错，已停止自动切换，请检查后手动继续");
 			  return;
+			}
+			transition.allowUnfinished = pendingDrafts > 0 &&
+			  !readCxParamValue(PP_KEY.ANSWER, PP_KEY.AUTO_SUBMIT, false);
+			if (transition.allowUnfinished) {
+			  logStore.addLog("自动提交已关闭：已填入并暂存答案，确认平台的未完成任务提示后切换下一节", "info");
 			}
 			await advance();
 		  }
@@ -14225,7 +14233,7 @@ function createPPZhsQueue(options = {}) {
 		  },
 		});
 	  if (policy && policy.action === "submit") return "done";
-	  return autoSubmit ? "incomplete" : "pending";
+	  return !autoSubmit && canDraft ? "pending" : "incomplete";
 	};
 
 	const handleSlideshow = async (iframeWindow) => {
@@ -14470,7 +14478,8 @@ function createPPZhsQueue(options = {}) {
 			const outcome = await handleAssignment(iframe, iframeDocument, iframeWindow);
 			if (outcome === "skipped") return "skipped";
 			if (outcome === "done") return "done";
-			return "pending";
+			if (outcome === "pending") return "pending";
+			return "incomplete";
 		  }
 
 		case 'video':
@@ -19675,7 +19684,7 @@ function createPPZhsQueue(options = {}) {
     forumInput: ".forum-publish textarea.el-textarea__inner",
     forumComment: ".forum-content .forum-item .comment-text",
     forumSend: ".prompt-send-btn:not(.disabled)",
-    exerciseFrame: ".detail-container .lms-graph-exercise iframe#iframeExerciseId",
+    exerciseFrame: ".detail-container iframe#iframeExerciseId",
     encryptedFont: ".xuetangx-com-encrypted-font"
   };
 
@@ -20429,13 +20438,13 @@ function createPPZhsQueue(options = {}) {
   const PP_YKT_WORK = {
     item: ".container-problem .subject-item",
     typeLabel: ".item-type",
-    body: ".problem-body",
-    options: 'ul[class*="list-unstyled"] li label',
+    body: ".problem-body, .problem-common__body",
+    options: 'ul[class*="list-unstyled"] li label, ul.problem-common__options li label',
     blankInput: 'input.blank-item-dynamic, input[placeholder="输入答案"]',
     ueditor: 'iframe[id^="ueditor_"]',
     textarea: "textarea",
-    navItem: ".problems-aside .subject-item.J_order",
-    submit: ".problem-box button.el-button--primary",
+    navItem: ".problems-aside .subject-item.J_order, .answer-card .subject-item.J_order",
+    submit: ".problem-box button.el-button--primary, .problem-fixedbar button.el-button--primary, .problem-box .student-problem-footer__action .rain-btn.student-action-button, .problem-fixedbar .rain-btn.student-action-button",
     captcha: "#homework-automation-risk-challenge",
     dialogs: ".homework-problem-change-guard-dialog, .homework-problem-batch-submit-dialog",
   };
@@ -20458,6 +20467,8 @@ function createPPZhsQueue(options = {}) {
       const val = String((input && input.value) || "").toLowerCase();
       if (val === "true") return "对";
       if (val === "false") return "错";
+      const detail = label.querySelector(".option-item__text");
+      if (detail) return ppYktFlat(detail.textContent);
       let node = label.querySelector(".radioText, .checkboxText");
       if (!node) node = label.querySelector(".el-radio__label, .el-checkbox__label") || label;
       return ppYktFlat(node.textContent).replace(/^[A-Za-z][.、)．:：]\s*/, "");
@@ -20842,8 +20853,8 @@ function createPPZhsQueue(options = {}) {
   const ppYktNavFinished = (navEl) => {
     if (!navEl) return false;
     try {
-      if (navEl.querySelector(".icon-status")) return true;
-      const status = navEl.querySelector(".text-status");
+      if (navEl.querySelector(".icon-status, .status-container > *")) return true;
+      const status = navEl.querySelector(".text-status, .status-container");
       return !!(status && status.textContent && status.textContent.includes("未批改"));
     } catch (e) {
       return false;
